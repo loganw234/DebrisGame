@@ -1,0 +1,4151 @@
+import * as planck from 'planck';
+
+// Raise Box2D's default 2.0 m/step (120 m/s at 60Hz) speed cap so orbital velocities,
+// overspeed thermal heating, kinetic bullets, and 1:1 Earth-scale orbits run unclamped!
+planck.Settings.maxTranslation = 250;
+import { sfx } from './audio';
+import {
+  createPlayerDebrisCatalogEntry,
+  getCatalogEntryByNumber,
+  getCuratedArtifactsForShell,
+  TOTAL_CATALOG_OBJECTS,
+} from './catalog';
+import {
+  getCircularSpeed,
+  getGravitationalParameter,
+  getMoonWorldPos,
+  getPropulsionScale,
+  getSurfaceZoneAtAngle,
+  normalizeAngle,
+  PANEL_MATERIALS,
+} from './config';
+import {
+  computeCraftStats,
+  computePartConnections,
+  estimateFlightPlan,
+  findStructurallyConnectedUids,
+  getPanelMassAndCost,
+  getTrussMassAndCost,
+  PartConnectionSeam,
+  StructuralNode,
+} from './craftPhysics';
+import { createStarterScoopBlueprint, PARTS } from './parts';
+import {
+  CatalogEntry,
+  CraftBlueprint,
+  DebrisTier,
+  FlightPlan,
+  FlightPlanEstimate,
+  GameState,
+  MissionSummary,
+  PanelMaterialId,
+  PersistentOrbitDebris,
+  ScaleConfig,
+  SurfaceZone,
+} from './types';
+
+export interface FlightInput {
+  throttleUp: boolean;
+  throttleDown: boolean;
+  rotateLeft: boolean;
+  rotateRight: boolean;
+  fireGun: boolean;
+  magnetActive: boolean;
+  aimWorldX: number;
+  aimWorldY: number;
+}
+
+export interface CraftFixtureMeta {
+  kind: 'part' | 'panel' | 'truss';
+  uid: string;
+  defId?: string;
+  material?: PanelMaterialId;
+  thickness?: number;
+  hp: number;
+  maxHp: number;
+  unitCost: number;
+  dryMass: number;
+  embedCount: number;
+  maxEmbed: number;
+  dustCount: number;
+  maxDust: number;
+  dustValue: number;
+  microCount: number;
+  smallCount: number;
+  storedCargoMass: number;
+  broken: boolean;
+  stage: number;
+  // Local geometry for rendering
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rotation: number;
+  a?: { x: number; y: number };
+  b?: { x: number; y: number };
+}
+
+export interface EmbeddedSpeck {
+  fixtureUid: string;
+  lx: number;
+  ly: number;
+  size: number;
+  color: string;
+  tier: 'micro' | 'small';
+  mass: number;
+  value: number;
+}
+
+export interface ClampedObject {
+  id: string;
+  fixtureUid: string;
+  slotIndex: number;
+  lx: number;
+  ly: number;
+  localAngle: number;
+  radius: number;
+  mass: number;
+  tier: DebrisTier;
+  material: string;
+  color: string;
+  catalog?: CatalogEntry;
+  sourceDebrisId: string;
+  attachedFixture: planck.Fixture;
+}
+
+export interface LiveDebris {
+  id: string;
+  tier: DebrisTier;
+  shellId: string;
+  x: number; // float64 planet-centered meters
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  omega: number;
+  mass: number;
+  radius: number;
+  material: string;
+  color: string;
+  catalog?: CatalogEntry;
+  body: planck.Body | null; // promoted to Box2D when inside active bubble
+  ejectedCreditGiven: boolean;
+  dragSailDeployed?: boolean;
+  removed: boolean;
+}
+
+export interface LiveBullet {
+  id: number;
+  body: planck.Body;
+  ttl: number;
+  mass: number;
+}
+
+export interface LiveAutoCraft {
+  id: string;
+  siteId: string;
+  siteName: string;
+  callsign: string;
+  blueprintName: string;
+  blueprint: CraftBlueprint;
+  partSeams: PartConnectionSeam[];
+  halfW: number;
+  halfH: number;
+  padAngle: number;
+  targetShellId: string;
+  targetAlt: number;
+  speedFactor: number;
+  x: number; // float64 planet-centered meters
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number; // body nose angle (0 = +Y)
+  omega: number;
+  mass: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  phase: 'pad' | 'ascent' | 'orbit' | 'deorbit' | 'landed' | 'damaged' | 'destroyed';
+  throttle: number;
+  elapsedOrbitSec: number;
+  maxOrbitSec: number;
+  body: planck.Body | null;
+  damagedByPlayer: boolean;
+  destroyed: boolean;
+  collisionCooldown: number;
+  waypoints: { x: number; y: number }[];
+}
+
+export interface LiveConjunctionAlert {
+  id: string;
+  shellId: string;
+  debrisIdA: string;
+  debrisIdB: string;
+  timeRemainingSec: number;
+  resolved: boolean;
+  prevented: boolean;
+}
+
+export interface SparkParticle {
+  x: number; // world meters
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  size: number;
+}
+
+export interface ImpactFocus {
+  localX: number; // craft-local meters so zoom locks smoothly onto the exact hit/shear spot!
+  localY: number;
+  label: string;
+  severity: 'hit' | 'shear' | 'heat';
+  remainingRealSec: number;
+  durationRealSec: number;
+  timeScale: number;
+}
+
+export interface HudToast {
+  id: number;
+  text: string;
+  tone: 'good' | 'warn' | 'bad' | 'rare' | 'info';
+  ttl: number;
+}
+
+interface PendingEmbed {
+  debris: LiveDebris;
+  fixtureMeta: CraftFixtureMeta;
+  hitLocalX: number;
+  hitLocalY: number;
+  relVx: number;
+  relVy: number;
+}
+
+interface PendingBulletHit {
+  bullet: LiveBullet;
+  debris: LiveDebris;
+  hitWorldX: number;
+  hitWorldY: number;
+  relVx: number;
+  relVy: number;
+}
+
+interface PendingPanelDamage {
+  meta: CraftFixtureMeta;
+  damage: number;
+  hitWorldX: number;
+  hitWorldY: number;
+  debris: LiveDebris;
+  relSpeed: number;
+}
+
+interface PendingAutoCollision {
+  autoCraft: LiveAutoCraft;
+  craftMeta: CraftFixtureMeta | null; // null if struck by stray player bullet
+  relSpeed: number;
+  hitWorldX: number;
+  hitWorldY: number;
+  fromBullet: boolean;
+}
+
+export class FlightSimulation {
+  public readonly scaleCfg: ScaleConfig;
+  public readonly blueprint: CraftBlueprint;
+  public readonly flightPlan: FlightPlan;
+  public readonly planEstimate: FlightPlanEstimate;
+  public readonly mu: number;
+
+  // Floating-origin Box2D world (craft-centered local meters)
+  public world: planck.World;
+  public originX = 0;
+  public originY = 0;
+  public craftBody!: planck.Body;
+  public fixtures: { fixture: planck.Fixture; meta: CraftFixtureMeta }[] = [];
+
+  // Craft runtime state
+  public throttle = 0; // 0..1
+  public fuel = 0;
+  public maxFuel = 0;
+  public ammo = 0;
+  public maxAmmo = 0;
+  public dragSailCharges = 0;
+  public maxDragSailCharges = 0;
+  public gunCooldown = 0;
+  public chuteDeployed = false;
+  public currentStage = 0;
+  public thermalStress = 0; // 0..100
+  public craftDestroyed = false;
+  public elapsedSec = 0;
+  public timeWarp = 1;
+  public launched = false;
+  public finished = false;
+  public summary: MissionSummary | null = null;
+
+  // Guidance Autopilot, SAS Stability Assist & Auto Point-Defense
+  public guidanceEnabled = true;
+  public sasEnabled = true;
+  public autoDefenseEnabled = true;
+  public pdTarget: LiveDebris | null = null;
+  public pdMountWorld: { x: number; y: number } | null = null;
+  public manualOverrideTimer = 0;
+  public guidancePhase: 'pad' | 'ascent' | 'cruise' | 'deorbit' | 'landing' | 'override' | 'manual' = 'pad';
+  public angleSwept = 0;
+  private lastOrbitTheta = 0;
+  private ascentDone = false;
+  private enteredDeorbit = false;
+
+  // Entities
+  public debris: LiveDebris[] = [];
+  public autoCrafts: LiveAutoCraft[] = [];
+  public bullets: LiveBullet[] = [];
+  public sparks: SparkParticle[] = [];
+  public embeddedSpecks: EmbeddedSpeck[] = [];
+  public clampedObjects: ClampedObject[] = [];
+  public partSeams: PartConnectionSeam[] = [];
+  public toasts: HudToast[] = [];
+  public autoDroneCollisions = 0;
+  public impactFocus: ImpactFocus | null = null;
+  public currentHazardRating = 0;
+  private impactCooldownRealSec = 0;
+  private heatWarningArmed = true;
+  private outerHazardBoltTimer = 1.6;
+  private warnedOuterShellId: string | null = null;
+
+  // Predicted trajectory & guideline telemetry
+  public predictedArc: { x: number; y: number }[] = [];
+  public predictedLandingAngle: number | null = null;
+  public predictedLandingZone: SurfaceZone | null = null;
+  public nearestGuidelinePoint: { x: number; y: number } | null = null;
+  public guidelineOffsetMeters = 0;
+  public speedStatus: 'low' | 'nominal' | 'high' | 'surface' = 'surface';
+  public currentAltitude = 0;
+  public maxAltitudeReached = 0;
+  public currentSpeed = 0;
+  public targetOrbitalSpeed = 0;
+
+  // Counters
+  public dustCaptured = 0;
+  public dustSalvageValue = 0;
+  public currentDustDensity = 0;
+  public effectiveCaptureSpan = 0;
+  public tractorTarget: LiveDebris | null = null;
+  public tractorMountWorld: { x: number; y: number } | null = null;
+  public tractorAimWorld: { x: number; y: number } | null = null;
+  public tractorBeamActive = false;
+  public microCaptured = 0;
+  public smallCaptured = 0;
+  public debrisVaporized = 0;
+  public debrisEjected = 0;
+  public catalogDeorbited: CatalogEntry[] = [];
+  public catalogExited: CatalogEntry[] = [];
+  public kesslerEvents = 0;
+  public liveBountyEarned = 0;
+
+  // Target lock, conjunction alert, Moon discovery, impact shake & ring cleanup telemetry
+  public lockedTargetId: string | null = null;
+  public activeConjunction: LiveConjunctionAlert | null = null;
+  public conjunctionsPrevented = 0;
+  public moonDiscoveredNow = false;
+  public corkWornAway = false;
+  public shakeIntensity = 0;
+  public currentAirDensity = 0;
+  public ringCleanupGained: Record<string, number> = { vleo: 0, leo: 0, shrapnel: 0, meo: 0, geo: 0 };
+
+  private conjunctionSpawnedThisRun = false;
+
+  private dustAccumulator = 0;
+  private maxDustCapacity = 0;
+  private checkedLiftoffConnectivity = false;
+  private autoCraftsLaunched = false;
+
+  private launchCostPaid: number;
+  private missionNumber: number;
+  private nextToastId = 1;
+  private nextBulletId = 1;
+  private kesslerTimer = 0;
+  private predictTimer = 0;
+  private pendingEmbeds: PendingEmbed[] = [];
+  private pendingBulletHits: PendingBulletHit[] = [];
+  private pendingDamages: PendingPanelDamage[] = [];
+  private pendingAutoCollisions: PendingAutoCollision[] = [];
+  private removedDebrisIds = new Set<string>();
+  private stateRef: GameState;
+  private propulsionScale: { ispMul: number; thrustMul: number };
+  private baseDryMass = 0;
+  private cargoMass = 0;
+  private lastMassSyncFuel = 0;
+  private baseHullHp = 0;
+  private craftBottomOffset = 1.5;
+
+  constructor(state: GameState) {
+    this.stateRef = state;
+    this.scaleCfg = state.scaleConfig;
+    this.blueprint = JSON.parse(JSON.stringify(state.currentBlueprint)) as CraftBlueprint;
+    this.flightPlan = { ...state.currentFlightPlan };
+    this.planEstimate = estimateFlightPlan(this.blueprint, this.flightPlan, this.scaleCfg);
+    this.mu = getGravitationalParameter(this.scaleCfg);
+    this.propulsionScale = getPropulsionScale(this.scaleCfg);
+    this.missionNumber = state.missionCount + 1;
+
+    const stats = computeCraftStats(this.blueprint, this.scaleCfg);
+    this.launchCostPaid = stats.totalCost;
+    this.maxFuel = stats.fuelMass;
+    this.fuel = stats.fuelMass;
+    this.lastMassSyncFuel = this.fuel;
+    this.baseDryMass = stats.dryMass;
+    this.targetOrbitalSpeed = this.planEstimate.targetOrbitalSpeed;
+
+    // Count ammo across guns & drag-sail charges
+    let ammoTotal = 0;
+    let sailTotal = 0;
+    for (const p of this.blueprint.parts) {
+      const def = PARTS[p.defId];
+      if (def?.ammoCapacity) ammoTotal += def.ammoCapacity;
+      if (def?.dragSailCharges) sailTotal += def.dragSailCharges;
+    }
+    this.maxAmmo = ammoTotal;
+    this.ammo = ammoTotal;
+    this.maxDragSailCharges = sailTotal;
+    this.dragSailCharges = sailTotal;
+
+    this.world = new planck.World({ gravity: planck.Vec2(0, 0) });
+    this.setupCraftBody();
+    this.setupCollisionListeners();
+    this.populateOrbitalDebris();
+    this.populateAutonomousCrafts();
+    this.updatePrediction();
+    this.pushToast(
+      `Guidance Autopilot ARMED. Press [G] (or click Auto-Launch) to fly the line hands-free while aiming with Mouse, or press [W/A/D] to override manually.`,
+      'info'
+    );
+  }
+
+  public toWorld(lx: number, ly: number): { x: number; y: number } {
+    return { x: this.originX + lx, y: this.originY + ly };
+  }
+
+  public toLocal(wx: number, wy: number): { x: number; y: number } {
+    return { x: wx - this.originX, y: wy - this.originY };
+  }
+
+  public getCraftWorldPos(): { x: number; y: number } {
+    const p = this.craftBody.getPosition();
+    return this.toWorld(p.x, p.y);
+  }
+
+  public getCraftWorldVel(): { x: number; y: number } {
+    const v = this.craftBody.getLinearVelocity();
+    return { x: v.x, y: v.y };
+  }
+
+  public getImpactFocusWorldPos(): { x: number; y: number } | null {
+    if (!this.impactFocus) return null;
+    const loc = this.craftBody.getWorldPoint(
+      planck.Vec2(this.impactFocus.localX, this.impactFocus.localY)
+    );
+    return { x: this.originX + loc.x, y: this.originY + loc.y };
+  }
+
+  public pushToast(text: string, tone: HudToast['tone'] = 'info'): void {
+    this.toasts.push({ id: this.nextToastId++, text, tone, ttl: 4.2 });
+    if (this.toasts.length > 5) this.toasts.shift();
+  }
+
+  private setupCraftBody(): void {
+    // Compute lowest Y in craft blueprint so it sits cleanly on the launch pad at (0, +R)
+    let minY = 0;
+    for (const p of this.blueprint.parts) {
+      const def = PARTS[p.defId];
+      if (!def) continue;
+      minY = Math.min(minY, p.y - def.height * 0.5);
+    }
+    for (const pan of this.blueprint.panels) {
+      minY = Math.min(minY, pan.a.y, pan.b.y);
+    }
+
+    this.craftBottomOffset = Math.max(1.0, -minY + 0.15);
+    this.originX = 0;
+    this.originY = this.scaleCfg.planetRadius + this.craftBottomOffset;
+
+    this.craftBody = this.world.createDynamicBody({
+      position: planck.Vec2(0, 0),
+      angle: 0,
+      bullet: true,
+      linearDamping: 0,
+      angularDamping: 0.35,
+    });
+
+    this.fixtures = [];
+    let totalHp = 0;
+
+    for (const p of this.blueprint.parts) {
+      const def = PARTS[p.defId];
+      if (!def) continue;
+      const area = Math.max(0.2, def.width * def.height);
+      const partMass = def.mass + (def.fuelCapacity ?? 0);
+      const shape = planck.Box(
+        def.width * 0.5,
+        def.height * 0.5,
+        planck.Vec2(p.x, p.y),
+        p.rotation
+      );
+      const mat = def.captureMaterial ? PANEL_MATERIALS[def.captureMaterial] : null;
+      const fixture = this.craftBody.createFixture(shape, {
+        density: partMass / area,
+        friction: mat ? mat.friction : 0.5,
+        restitution: mat ? mat.restitution : 0.25,
+      });
+      const maxEmbed = mat ? Math.round(def.width * mat.maxCapacityPerMeter * 1.4) : 0;
+      const meta: CraftFixtureMeta = {
+        kind: 'part',
+        uid: p.uid,
+        defId: def.id,
+        material: def.captureMaterial,
+        hp: def.hp,
+        maxHp: def.hp,
+        unitCost: def.cost,
+        dryMass: def.mass,
+        embedCount: 0,
+        maxEmbed,
+        dustCount: 0,
+        maxDust: mat ? Math.round(def.width * (def.captureMaterial === 'aerogel' ? 52 : 34)) : 0,
+        dustValue: 0,
+        microCount: 0,
+        smallCount: 0,
+        storedCargoMass: 0,
+        broken: false,
+        stage: p.stage,
+        cx: p.x,
+        cy: p.y,
+        w: def.width,
+        h: def.height,
+        rotation: p.rotation,
+      };
+      fixture.setUserData(meta);
+      this.fixtures.push({ fixture, meta });
+      totalHp += def.hp;
+    }
+
+    for (const t of this.blueprint.trusses) {
+      const { length, mass, cost } = getTrussMassAndCost(t.a, t.b);
+      if (length < 0.2) continue;
+      const cx = (t.a.x + t.b.x) * 0.5;
+      const cy = (t.a.y + t.b.y) * 0.5;
+      const rot = Math.atan2(t.b.y - t.a.y, t.b.x - t.a.x);
+      const shape = planck.Box(length * 0.5, 0.09, planck.Vec2(cx, cy), rot);
+      const fixture = this.craftBody.createFixture(shape, {
+        density: mass / Math.max(0.1, length * 0.18),
+        friction: 0.4,
+        restitution: 0.25,
+      });
+      const meta: CraftFixtureMeta = {
+        kind: 'truss',
+        uid: t.uid,
+        hp: 150,
+        maxHp: 150,
+        unitCost: cost,
+        dryMass: mass,
+        embedCount: 0,
+        maxEmbed: 0,
+        dustCount: 0,
+        maxDust: 0,
+        dustValue: 0,
+        microCount: 0,
+        smallCount: 0,
+        storedCargoMass: 0,
+        broken: false,
+        stage: 1,
+        cx,
+        cy,
+        w: length,
+        h: 0.18,
+        rotation: rot,
+        a: { ...t.a },
+        b: { ...t.b },
+      };
+      fixture.setUserData(meta);
+      this.fixtures.push({ fixture, meta });
+      totalHp += 150;
+    }
+
+    for (const pan of this.blueprint.panels) {
+      const { length, mass, cost, maxHp } = getPanelMassAndCost(pan.a, pan.b, pan.material, pan.thickness);
+      if (length < 0.2) continue;
+      const mat = PANEL_MATERIALS[pan.material];
+      const cx = (pan.a.x + pan.b.x) * 0.5;
+      const cy = (pan.a.y + pan.b.y) * 0.5;
+      const rot = Math.atan2(pan.b.y - pan.a.y, pan.b.x - pan.a.x);
+      const shape = planck.Box(length * 0.5, pan.thickness * 0.5, planck.Vec2(cx, cy), rot);
+      const fixture = this.craftBody.createFixture(shape, {
+        density: mass / Math.max(0.1, length * pan.thickness),
+        friction: mat.friction,
+        restitution: mat.restitution,
+      });
+      const maxEmbed = Math.round(length * mat.maxCapacityPerMeter * (0.7 + pan.thickness * 2.2));
+      const maxDust =
+        mat.captureKind === 'embed'
+          ? Math.round(length * (pan.material === 'aerogel' ? 48 : 28) * (0.55 + pan.thickness * 2.4))
+          : 0;
+      const meta: CraftFixtureMeta = {
+        kind: 'panel',
+        uid: pan.uid,
+        material: pan.material,
+        thickness: pan.thickness,
+        hp: maxHp,
+        maxHp,
+        unitCost: cost,
+        dryMass: mass,
+        embedCount: 0,
+        maxEmbed,
+        dustCount: 0,
+        maxDust,
+        dustValue: 0,
+        microCount: 0,
+        smallCount: 0,
+        storedCargoMass: 0,
+        broken: false,
+        stage: 1,
+        cx,
+        cy,
+        w: length,
+        h: pan.thickness,
+        rotation: rot,
+        a: { ...pan.a },
+        b: { ...pan.b },
+      };
+      fixture.setUserData(meta);
+      this.fixtures.push({ fixture, meta });
+      totalHp += maxHp;
+    }
+
+    this.baseHullHp = Math.max(1, totalHp);
+    this.refreshPartSeams();
+  }
+
+  private refreshPartSeams(): void {
+    const intactParts = this.fixtures
+      .filter((f) => !f.meta.broken && f.meta.kind === 'part' && f.meta.defId)
+      .map((f) => ({
+        uid: f.meta.uid,
+        defId: f.meta.defId!,
+        x: f.meta.cx,
+        y: f.meta.cy,
+        rotation: f.meta.rotation,
+      }));
+    this.partSeams = computePartConnections(intactParts);
+  }
+
+  private setupCollisionListeners(): void {
+    this.world.on('pre-solve', (contact) => {
+      const fa = contact.getFixtureA();
+      const fb = contact.getFixtureB();
+      const ba = fa.getBody();
+      const bb = fb.getBody();
+
+      const ua = fa.getUserData() as
+        | CraftFixtureMeta
+        | { kind: 'debris'; debris: LiveDebris }
+        | { kind: 'bullet'; bullet: LiveBullet }
+        | { kind: 'auto_craft'; autoCraft: LiveAutoCraft }
+        | null;
+      const ub = fb.getUserData() as
+        | CraftFixtureMeta
+        | { kind: 'debris'; debris: LiveDebris }
+        | { kind: 'bullet'; bullet: LiveBullet }
+        | { kind: 'auto_craft'; autoCraft: LiveAutoCraft }
+        | null;
+      if (!ua || !ub) return;
+
+      // Bullet vs Autonomous Craft (friendly fire!)
+      if (ua.kind === 'bullet' && ub.kind === 'auto_craft') {
+        contact.setEnabled(false);
+        if (ua.bullet.ttl > 0 && !ub.autoCraft.destroyed) {
+          ua.bullet.ttl = 0;
+          const bp = ba.getPosition();
+          const bv = ba.getLinearVelocity();
+          const av = bb.getLinearVelocity();
+          this.pendingAutoCollisions.push({
+            autoCraft: ub.autoCraft,
+            craftMeta: null,
+            relSpeed: Math.hypot(bv.x - av.x, bv.y - av.y),
+            hitWorldX: this.originX + bp.x,
+            hitWorldY: this.originY + bp.y,
+            fromBullet: true,
+          });
+        }
+        return;
+      }
+      if (ub.kind === 'bullet' && ua.kind === 'auto_craft') {
+        contact.setEnabled(false);
+        if (ub.bullet.ttl > 0 && !ua.autoCraft.destroyed) {
+          ub.bullet.ttl = 0;
+          const bp = bb.getPosition();
+          const bv = bb.getLinearVelocity();
+          const av = ba.getLinearVelocity();
+          this.pendingAutoCollisions.push({
+            autoCraft: ua.autoCraft,
+            craftMeta: null,
+            relSpeed: Math.hypot(bv.x - av.x, bv.y - av.y),
+            hitWorldX: this.originX + bp.x,
+            hitWorldY: this.originY + bp.y,
+            fromBullet: true,
+          });
+        }
+        return;
+      }
+
+      // Player Craft Fixture vs Autonomous Fleet Craft (real rigid-body collision + mutual damage!)
+      let hitAuto: LiveAutoCraft | null = null;
+      let hitAutoBody: planck.Body | null = null;
+      let hitPlayerMeta: CraftFixtureMeta | null = null;
+      if ((ua.kind === 'part' || ua.kind === 'panel' || ua.kind === 'truss') && ub.kind === 'auto_craft') {
+        hitPlayerMeta = ua;
+        hitAuto = ub.autoCraft;
+        hitAutoBody = bb;
+      } else if ((ub.kind === 'part' || ub.kind === 'panel' || ub.kind === 'truss') && ua.kind === 'auto_craft') {
+        hitPlayerMeta = ub;
+        hitAuto = ua.autoCraft;
+        hitAutoBody = ba;
+      }
+      if (hitPlayerMeta && hitAuto && hitAutoBody && !hitPlayerMeta.broken && !hitAuto.destroyed) {
+        if (hitAuto.collisionCooldown <= 0) {
+          const wm = contact.getWorldManifold(null);
+          const pt = wm && wm.points.length > 0 ? wm.points[0] : hitAutoBody.getPosition();
+          const vCraft = this.craftBody.getLinearVelocityFromWorldPoint(pt);
+          const vAuto = hitAutoBody.getLinearVelocity();
+          const relSpeed = Math.hypot(vAuto.x - vCraft.x, vAuto.y - vCraft.y);
+          this.pendingAutoCollisions.push({
+            autoCraft: hitAuto,
+            craftMeta: hitPlayerMeta,
+            relSpeed,
+            hitWorldX: this.originX + pt.x,
+            hitWorldY: this.originY + pt.y,
+            fromBullet: false,
+          });
+        }
+        return;
+      }
+
+      // Bullet vs Debris
+      if (ua.kind === 'bullet' && ub.kind === 'debris') {
+        this.queueBulletCollision(ua.bullet, ub.debris, ba, bb, contact);
+        return;
+      }
+      if (ub.kind === 'bullet' && ua.kind === 'debris') {
+        this.queueBulletCollision(ub.bullet, ua.debris, bb, ba, contact);
+        return;
+      }
+      // Ignore bullet vs own craft
+      if (
+        (ua.kind === 'bullet' && (ub.kind === 'part' || ub.kind === 'panel' || ub.kind === 'truss')) ||
+        (ub.kind === 'bullet' && (ua.kind === 'part' || ua.kind === 'panel' || ua.kind === 'truss'))
+      ) {
+        contact.setEnabled(false);
+        return;
+      }
+
+      // Craft fixture vs Debris
+      let craftMeta: CraftFixtureMeta | null = null;
+      let deb: LiveDebris | null = null;
+      let debBody: planck.Body | null = null;
+      if ((ua.kind === 'part' || ua.kind === 'panel' || ua.kind === 'truss') && ub.kind === 'debris') {
+        craftMeta = ua;
+        deb = ub.debris;
+        debBody = bb;
+      } else if ((ub.kind === 'part' || ub.kind === 'panel' || ub.kind === 'truss') && ua.kind === 'debris') {
+        craftMeta = ub;
+        deb = ua.debris;
+        debBody = ba;
+      }
+
+      if (!craftMeta || !deb || !debBody || deb.removed || craftMeta.broken) return;
+
+      const wm = contact.getWorldManifold(null);
+      const pt = wm && wm.points.length > 0 ? wm.points[0] : debBody.getPosition();
+      const vCraft = this.craftBody.getLinearVelocityFromWorldPoint(pt);
+      const vDeb = debBody.getLinearVelocity();
+      const relVx = vDeb.x - vCraft.x;
+      const relVy = vDeb.y - vCraft.y;
+      const relSpeed = Math.hypot(relVx, relVy);
+
+      const mat = craftMeta.material ? PANEL_MATERIALS[craftMeta.material] : null;
+
+      // Whipple shield vaporizes incoming small/micro hypervelocity debris cleanly!
+      if (mat?.captureKind === 'shield' && (deb.tier === 'micro' || deb.tier === 'small')) {
+        contact.setEnabled(false);
+        this.pendingDamages.push({
+          meta: craftMeta,
+          damage: relSpeed * deb.mass * 0.05,
+          hitWorldX: this.originX + pt.x,
+          hitWorldY: this.originY + pt.y,
+          debris: deb,
+          relSpeed,
+        });
+        deb.removed = true;
+        this.debrisVaporized += 1;
+        this.liveBountyEarned += deb.tier === 'micro' ? 14 : 32;
+        return;
+      }
+
+      // Cork / Aerogel physical embedding for micro & small debris!
+      if (
+        mat?.captureKind === 'embed' &&
+        (deb.tier === 'micro' || deb.tier === 'small') &&
+        craftMeta.embedCount < craftMeta.maxEmbed &&
+        relSpeed <= mat.maxEmbedSpeed
+      ) {
+        contact.setEnabled(false);
+        const localPt = this.craftBody.getLocalPoint(pt);
+        this.pendingEmbeds.push({
+          debris: deb,
+          fixtureMeta: craftMeta,
+          hitLocalX: localPt.x,
+          hitLocalY: localPt.y,
+          relVx,
+          relVy,
+        });
+        return;
+      }
+
+      // High-energy physical strike damage
+      const kineticEnergy = 0.5 * deb.mass * relSpeed * relSpeed;
+      if (relSpeed > 18 && kineticEnergy > 140) {
+        const dmg = Math.min(180, kineticEnergy * 0.015);
+        this.pendingDamages.push({
+          meta: craftMeta,
+          damage: dmg,
+          hitWorldX: this.originX + pt.x,
+          hitWorldY: this.originY + pt.y,
+          debris: deb,
+          relSpeed,
+        });
+      }
+    });
+  }
+
+  private queueBulletCollision(
+    bullet: LiveBullet,
+    debris: LiveDebris,
+    bBody: planck.Body,
+    dBody: planck.Body,
+    contact: planck.Contact
+  ): void {
+    contact.setEnabled(false);
+    if (bullet.ttl <= 0 || debris.removed) return;
+    bullet.ttl = 0;
+    const bp = bBody.getPosition();
+    const bv = bBody.getLinearVelocity();
+    const dv = dBody.getLinearVelocity();
+    this.pendingBulletHits.push({
+      bullet,
+      debris,
+      hitWorldX: this.originX + bp.x,
+      hitWorldY: this.originY + bp.y,
+      relVx: bv.x - dv.x,
+      relVy: bv.y - dv.y,
+    });
+  }
+
+  private populateOrbitalDebris(): void {
+    const exhibitedSet = new Set(
+      this.stateRef.recoveredCatalog.filter((r) => r.method === 'museum').map((r) => r.catalogId)
+    );
+    const recoveredSet = new Set(this.stateRef.recoveredCatalog.map((r) => r.catalogId));
+    const R = this.scaleCfg.planetRadius;
+
+    // 1. Add persistent player-created debris (PLY-####) from past missions!
+    for (const pd of this.stateRef.persistentPlayerDebris) {
+      this.debris.push({
+        ...pd,
+        color: '#ff5c6c',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      });
+    }
+
+    // 2. Populate procedural micro/small/medium & seeded ~80k catalog objects across shells
+    let idSeq = 1;
+    const baseSeed = (this.missionNumber * 7919 + 1337) % TOTAL_CATALOG_OBJECTS;
+
+    for (let sIdx = 0; sIdx < this.scaleCfg.shells.length; sIdx++) {
+      const shell = this.scaleCfg.shells[sIdx];
+      const isTargetShell =
+        shell.id === this.flightPlan.targetShellId ||
+        (this.flightPlan.stayInLowestRing && sIdx === 0);
+
+      // Denser in target shell & lower shells for rich physical gameplay right away,
+      // visibly thinning out as the player cleans up that orbital band!
+      const cleanPct = this.stateRef.ringCleanup?.[shell.id] ?? 0;
+      const cleanFactor = Math.max(0.22, 1 - (cleanPct / 100) * 0.78);
+      const countScale = (isTargetShell ? 1.15 : 0.45) * cleanFactor;
+      const smallCount = Math.round(shell.smallDebrisCount * countScale);
+      const catCount = Math.round(shell.catalogObjectCount * (isTargetShell ? 1.0 : 0.45) * Math.max(0.45, cleanFactor));
+
+      for (let i = 0; i < smallCount; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const alt = shell.minAlt + Math.random() * (shell.maxAlt - shell.minAlt);
+        const r = R + alt;
+        const vCirc = getCircularSpeed(this.scaleCfg, alt);
+        const retro = Math.random() < shell.retrogradeFraction ? -1 : 1;
+        // Slight velocity/eccentricity spread creates organic relative sweep speeds!
+        const speedJitter = 1 + (Math.random() - 0.5) * 2 * shell.eccentricitySpread;
+        const v = vCirc * speedJitter;
+        // Tangent clockwise direction at angle theta is (cos(theta), -sin(theta))
+        const tx = Math.cos(angle) * retro;
+        const ty = -Math.sin(angle) * retro;
+
+        const roll = Math.random();
+        let tier: DebrisTier = 'micro';
+        let mass = 0.08 + Math.random() * 0.25;
+        let radius = 0.14 + Math.random() * 0.12; // visibly schematic 1mm–1cm representation
+        let material = 'paint/foil';
+        let color = '#9ed5ff';
+
+        if (roll > 0.62 && roll <= 0.90) {
+          tier = 'small';
+          mass = 0.7 + Math.random() * 2.8;
+          radius = 0.28 + Math.random() * 0.22; // 1cm–10cm bolt/shard
+          material = Math.random() < 0.5 ? 'aluminum bolt' : 'steel fragment';
+          color = retro < 0 ? '#ff6f7d' : '#f5b942';
+        } else if (roll > 0.90) {
+          tier = 'medium';
+          mass = 12 + Math.random() * 26;
+          radius = 0.58 + Math.random() * 0.34;
+          material = 'panel/strut scrap';
+          color = '#b5cce0';
+        }
+
+        this.debris.push({
+          id: `d_${idSeq++}`,
+          tier,
+          shellId: shell.id,
+          x: r * Math.sin(angle),
+          y: r * Math.cos(angle),
+          vx: tx * v,
+          vy: ty * v,
+          angle: Math.random() * Math.PI * 2,
+          omega: (Math.random() - 0.5) * 3.5,
+          mass,
+          radius,
+          material,
+          color,
+          body: null,
+          ejectedCreditGiven: false,
+          removed: false,
+        });
+      }
+
+      // 2a. Curated Real-World Historical Debris & Comical Orbital Oddities for this shell!
+      // Any artifact requested by an active Museum contract in this shell is ALWAYS prioritized first!
+      const requestedIds = new Set(
+        this.stateRef.contracts
+          .filter((c) => !c.completed && c.targetCatalogId)
+          .map((c) => c.targetCatalogId!)
+      );
+      const curatedPool = getCuratedArtifactsForShell(shell.id).filter(
+        (c) => !exhibitedSet.has(c.catalogId)
+      );
+      const prioritizedRequested = curatedPool.filter((c) => requestedIds.has(c.catalogId));
+      const others = curatedPool.filter((c) => !requestedIds.has(c.catalogId));
+      const rotatedOthers = others.map((_, idx) => others[(this.missionNumber + idx) % others.length]);
+      const orderedPool = [...prioritizedRequested, ...rotatedOthers];
+
+      const curatedSpawnCount = Math.min(orderedPool.length, Math.max(prioritizedRequested.length, isTargetShell ? 3 : 2));
+      const spawnedCuratedIds = new Set<string>();
+      for (let ci = 0; ci < curatedSpawnCount; ci++) {
+        const entry = orderedPool[ci];
+        if (!entry || spawnedCuratedIds.has(entry.catalogId)) continue;
+        spawnedCuratedIds.add(entry.catalogId);
+
+        const angle = ((ci + 0.22 + Math.random() * 0.35) / Math.max(1, curatedSpawnCount)) * Math.PI * 2;
+        const alt = shell.minAlt + (0.25 + Math.random() * 0.5) * (shell.maxAlt - shell.minAlt);
+        const r = R + alt;
+        const vCirc = getCircularSpeed(this.scaleCfg, alt);
+        const tx = Math.cos(angle);
+        const ty = -Math.sin(angle);
+
+        this.debris.push({
+          id: `cat_${entry.catalogId}`,
+          tier: 'catalog',
+          shellId: shell.id,
+          x: r * Math.sin(angle),
+          y: r * Math.cos(angle),
+          vx: tx * vCirc,
+          vy: ty * vCirc,
+          angle: Math.random() * Math.PI * 2,
+          omega: (Math.random() - 0.5) * 1.4,
+          mass: entry.mass,
+          radius: entry.radius,
+          material: entry.material,
+          color: entry.origin === 'comical' ? '#ff9de2' : '#c8b2ff',
+          catalog: { ...entry },
+          body: null,
+          ejectedCreditGiven: false,
+          removed: false,
+        });
+      }
+
+      // 2b. Seeded unique Catalog ID objects (out of 80,000!)
+      for (let i = 0; i < catCount; i++) {
+        const catNum = ((baseSeed + sIdx * 13577 + i * 313) % TOTAL_CATALOG_OBJECTS) + 1;
+        const entry = getCatalogEntryByNumber(catNum);
+        if (recoveredSet.has(entry.catalogId) || spawnedCuratedIds.has(entry.catalogId)) continue;
+
+        const angle = ((i + 0.35 + Math.random() * 0.4) / catCount) * Math.PI * 2;
+        const alt = shell.minAlt + (0.15 + Math.random() * 0.7) * (shell.maxAlt - shell.minAlt);
+        const r = R + alt;
+        const vCirc = getCircularSpeed(this.scaleCfg, alt);
+        const retro = Math.random() < shell.retrogradeFraction * 0.5 ? -1 : 1;
+        const tx = Math.cos(angle) * retro;
+        const ty = -Math.sin(angle) * retro;
+
+        this.debris.push({
+          id: `cat_${entry.catalogId}`,
+          tier: 'catalog',
+          shellId: shell.id,
+          x: r * Math.sin(angle),
+          y: r * Math.cos(angle),
+          vx: tx * vCirc,
+          vy: ty * vCirc,
+          angle: Math.random() * Math.PI * 2,
+          omega: (Math.random() - 0.5) * 1.6,
+          mass: entry.mass,
+          radius: entry.radius,
+          material: entry.material,
+          color: '#b191ff',
+          catalog: entry,
+          body: null,
+          ejectedCreditGiven: false,
+          removed: false,
+        });
+      }
+    }
+  }
+
+  private populateAutonomousCrafts(): void {
+    this.autoCrafts = [];
+    const R = this.scaleCfg.planetRadius;
+    const activeSites = this.stateRef.launchSites.filter(
+      (ls) => ls.unlocked && ls.active && !ls.paused && ls.id !== 'pad_home'
+    );
+
+    activeSites.forEach((site, idx) => {
+      const shellId = site.assignedTargetShellId ?? this.scaleCfg.shells[0].id;
+      const shell =
+        this.scaleCfg.shells.find((s) => s.id === shellId) ?? this.scaleCfg.shells[0];
+
+      // Resolve the ACTUAL blueprinted craft assigned to this autonomous pad!
+      const bpSource: CraftBlueprint =
+        site.assignedBlueprint ??
+        (this.stateRef.savedBlueprints ?? []).find((b) => b.name === site.assignedBlueprintName) ??
+        createStarterScoopBlueprint();
+      const autoBp: CraftBlueprint = JSON.parse(JSON.stringify(bpSource));
+      const autoStats = computeCraftStats(autoBp, this.scaleCfg);
+      const autoSeams = computePartConnections(autoBp.parts);
+
+      // Compute true bounding half-extents from the blueprinted parts & panels
+      let maxAbsX = 1.1;
+      let maxAbsY = 2.3;
+      for (const p of autoBp.parts) {
+        const def = PARTS[p.defId];
+        if (!def) continue;
+        maxAbsX = Math.max(maxAbsX, Math.abs(p.x) + def.width * 0.5);
+        maxAbsY = Math.max(maxAbsY, Math.abs(p.y) + def.height * 0.5);
+      }
+      for (const pan of autoBp.panels) {
+        maxAbsX = Math.max(maxAbsX, Math.abs(pan.a.x), Math.abs(pan.b.x));
+        maxAbsY = Math.max(maxAbsY, Math.abs(pan.a.y), Math.abs(pan.b.y));
+      }
+      const halfW = Math.min(4.2, Math.max(1.0, maxAbsX * 0.72));
+      const halfH = Math.min(5.5, Math.max(2.0, maxAbsY * 0.65));
+
+      // Slight radial corridor offset & speed differential so concurrent autonomous missions
+      // visibly overtake or get overtaken by the player inside the orbital band without
+      // colliding with a hands-free autopilot staying squarely on its centerline!
+      const bandHalf = (shell.maxAlt - shell.minAlt) * 0.28;
+      const isAhead = site.angle > 0.05 && site.angle < Math.PI;
+      const altOffset = (idx % 2 === 0 ? 1 : -1) * Math.min(26, Math.max(15, bandHalf));
+      const targetAlt = Math.max(
+        this.scaleCfg.atmosphereHeight + 25,
+        shell.targetAlt + altOffset
+      );
+      // Pads ahead of Home Pad cruise slightly slower so player naturally catches up;
+      // pads behind Home Pad cruise slightly brisker so they catch up into view!
+      const speedFactor = isAhead ? 0.86 : 1.12;
+
+      const padR = R + Math.max(2.6, halfH);
+      const x = padR * Math.sin(site.angle);
+      const y = padR * Math.cos(site.angle);
+      const ux = Math.sin(site.angle);
+      const uy = Math.cos(site.angle);
+      const upAngle = Math.atan2(-ux, uy);
+
+      const numMatch = site.name.match(/\d+/);
+      const callsign = numMatch ? `AUTO-${numMatch[0]}` : `AUTO-0${idx + 2}`;
+
+      // Plot a clear reference corridor arc for the Map & Orbit Radar
+      const waypoints: { x: number; y: number }[] = [];
+      const loops = site.assignedOrbitLoops ?? 0.95;
+      const totalRad = Math.PI * 2 * loops;
+      const steps = 64;
+      for (let i = 0; i <= steps; i++) {
+        const f = i / steps;
+        let alt = targetAlt;
+        if (f < 0.14) {
+          const t = f / 0.14;
+          alt = targetAlt * (1 - (1 - t) * (1 - t));
+        } else if (f > 0.88) {
+          const t = (1 - f) / 0.12;
+          alt = targetAlt * (t * t);
+        }
+        const th = site.angle + f * totalRad;
+        const rr = R + alt;
+        waypoints.push({ x: rr * Math.sin(th), y: rr * Math.cos(th) });
+      }
+
+      const vCirc = getCircularSpeed(this.scaleCfg, targetAlt);
+      const loopSec = (2 * Math.PI * (R + targetAlt)) / Math.max(10, vCirc * speedFactor);
+
+      this.autoCrafts.push({
+        id: `auto_${site.id}_${this.missionNumber}`,
+        siteId: site.id,
+        siteName: site.name,
+        callsign,
+        blueprintName: autoBp.name || site.assignedBlueprintName || 'AutoNav Sweeper',
+        blueprint: autoBp,
+        partSeams: autoSeams,
+        halfW,
+        halfH,
+        padAngle: site.angle,
+        targetShellId: shell.id,
+        targetAlt,
+        speedFactor,
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        angle: upAngle,
+        omega: 0,
+        mass: Math.max(260, Math.round(autoStats.wetMass)),
+        radius: Math.max(2.2, Math.hypot(halfW, halfH) * 0.68),
+        hp: 260,
+        maxHp: 260,
+        phase: 'pad',
+        throttle: 0,
+        elapsedOrbitSec: 0,
+        maxOrbitSec: Math.max(45, loopSec * Math.max(0.75, loops)),
+        body: null,
+        damagedByPlayer: false,
+        destroyed: false,
+        collisionCooldown: 0,
+        waypoints,
+      });
+    });
+  }
+
+  private updateAutoCrafts(dt: number, craftPos: { x: number; y: number }): void {
+    if (this.autoCrafts.length === 0) return;
+
+    // Launch all active autonomous missions concurrently the moment the player lifts off!
+    if (this.launched && !this.autoCraftsLaunched) {
+      this.autoCraftsLaunched = true;
+      const launchedNames: string[] = [];
+      for (const ac of this.autoCrafts) {
+        if (ac.phase === 'pad') {
+          ac.phase = 'ascent';
+          launchedNames.push(ac.callsign);
+        }
+      }
+      if (launchedNames.length > 0) {
+        this.pushToast(
+          `Autonomous Fleet launched concurrently (${launchedNames.join(', ')}) — watch Map & Radar for traffic!`,
+          'warn'
+        );
+      }
+    }
+
+    const R = this.scaleCfg.planetRadius;
+    const promoteDist = 180;
+    const demoteDist = 240;
+    const maxThrustAcc = 34 * this.propulsionScale.thrustMul;
+
+    for (const ac of this.autoCrafts) {
+      if (ac.collisionCooldown > 0) {
+        ac.collisionCooldown = Math.max(0, ac.collisionCooldown - dt);
+      }
+
+      if (ac.destroyed) {
+        if (ac.body) {
+          this.world.destroyBody(ac.body);
+          ac.body = null;
+        }
+        continue;
+      }
+
+      // Sync from Box2D if currently promoted
+      if (ac.body) {
+        const bp = ac.body.getPosition();
+        const bv = ac.body.getLinearVelocity();
+        ac.x = this.originX + bp.x;
+        ac.y = this.originY + bp.y;
+        ac.vx = bv.x;
+        ac.vy = bv.y;
+        ac.angle = ac.body.getAngle();
+        ac.omega = ac.body.getAngularVelocity();
+      }
+
+      const dist = Math.hypot(ac.x - craftPos.x, ac.y - craftPos.y);
+
+      // Promote/demote Box2D rigid body around player for real physical collisions!
+      if (!ac.body && dist < promoteDist && ac.phase !== 'landed') {
+        const loc = this.toLocal(ac.x, ac.y);
+        const body = this.world.createDynamicBody({
+          position: planck.Vec2(loc.x, loc.y),
+          angle: ac.angle,
+          linearVelocity: planck.Vec2(ac.vx, ac.vy),
+          angularVelocity: ac.omega,
+          bullet: true,
+          linearDamping: 0,
+          angularDamping: 0.4,
+        });
+        const area = Math.max(2.0, ac.halfW * 2 * ac.halfH * 2);
+        const fix = body.createFixture(planck.Box(ac.halfW, ac.halfH), {
+          density: ac.mass / area,
+          friction: 0.45,
+          restitution: 0.35,
+        });
+        fix.setUserData({ kind: 'auto_craft', autoCraft: ac });
+        ac.body = body;
+      } else if (ac.body && dist > demoteDist) {
+        this.world.destroyBody(ac.body);
+        ac.body = null;
+      }
+
+      // Still armed on pad waiting for player launch
+      if (ac.phase === 'pad' || ac.phase === 'landed') {
+        ac.throttle = 0;
+        if (ac.body) {
+          ac.body.setLinearVelocity(planck.Vec2(0, 0));
+          ac.body.setAngularVelocity(0);
+        }
+        continue;
+      }
+
+      const r = Math.max(1, Math.hypot(ac.x, ac.y));
+      const alt = r - R;
+      const ux = ac.x / r;
+      const uy = ac.y / r;
+      const tx = uy; // clockwise prograde tangent
+      const ty = -ux;
+      const g = this.mu / (r * r);
+
+      let ax = 0;
+      let ay = 0;
+
+      if (ac.phase === 'damaged') {
+        // Engine flamed out after collision — free-fall tumbling under real gravity!
+        ac.throttle = 0;
+        if (dist < 260 && Math.random() < dt * 10) {
+          this.sparks.push({
+            x: ac.x,
+            y: ac.y,
+            vx: ac.vx + (Math.random() - 0.5) * 14,
+            vy: ac.vy + (Math.random() - 0.5) * 14,
+            life: 0.4,
+            maxLife: 0.4,
+            color: '#ff6f59',
+            size: 2.4,
+          });
+        }
+        if (alt <= 2.6) {
+          this.destroyAutoCraftIntoWreckage(ac, 'surface impact after collision');
+          continue;
+        }
+      } else {
+        const vr = ac.vx * ux + ac.vy * uy;
+        const vt = ac.vx * tx + ac.vy * ty;
+        const vCirc = getCircularSpeed(this.scaleCfg, ac.targetAlt);
+        const vTarget = vCirc * ac.speedFactor;
+
+        let desVr = 0;
+        let desVt = vTarget;
+
+        if (ac.phase === 'ascent') {
+          const altErr = ac.targetAlt - alt;
+          desVr = Math.max(0, Math.min(vCirc * 0.46, altErr * 0.44 + 4));
+          const climbFrac = Math.max(0, Math.min(1, alt / Math.max(20, ac.targetAlt)));
+          desVt = vTarget * (0.12 + 0.88 * Math.pow(climbFrac, 0.72));
+          if (alt >= ac.targetAlt * 0.88 && vt >= vTarget * 0.78) {
+            ac.phase = 'orbit';
+          }
+        } else if (ac.phase === 'orbit') {
+          ac.elapsedOrbitSec += dt;
+          const altErr = ac.targetAlt - alt;
+          desVr = Math.max(-20, Math.min(20, altErr * 0.38));
+          desVt = vTarget;
+          if (ac.elapsedOrbitSec >= ac.maxOrbitSec) {
+            ac.phase = 'deorbit';
+          }
+        } else if (ac.phase === 'deorbit') {
+          desVr = alt > 30 ? -16 : -6;
+          desVt = alt > 40 ? vt * 0.92 : 0;
+          if (alt <= 2.8) {
+            ac.phase = 'landed';
+            ac.vx = 0;
+            ac.vy = 0;
+            ac.throttle = 0;
+            if (ac.body) {
+              this.world.destroyBody(ac.body);
+              ac.body = null;
+            }
+            continue;
+          }
+        }
+
+        const aRadBase = g - (vt * vt) / r;
+        const aRad = aRadBase + (desVr - vr) * 1.45;
+        const aTan = (desVt - vt) * 1.15;
+        ax = ux * aRad + tx * aTan;
+        ay = uy * aRad + ty * aTan;
+        const aMag = Math.hypot(ax, ay);
+        if (aMag > maxThrustAcc) {
+          ax = (ax / aMag) * maxThrustAcc;
+          ay = (ay / aMag) * maxThrustAcc;
+        }
+        ac.throttle = Math.min(1, aMag / Math.max(1, maxThrustAcc * 0.75));
+
+        // Orient nose smoothly along thrust vector during burns, or prograde during cruise
+        const desiredAngle =
+          ac.phase === 'ascent' || ac.phase === 'deorbit' || aMag > 4.5
+            ? Math.atan2(-ax, ay)
+            : Math.atan2(-tx, ty);
+        let diff = desiredAngle - ac.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        ac.omega = Math.max(-2.6, Math.min(2.6, diff * 4.5));
+        if (ac.body) {
+          ac.body.setAngularVelocity(ac.omega);
+        } else {
+          ac.angle += ac.omega * dt;
+        }
+
+        // Visible turquoise-amber thruster exhaust sparks when in visual range!
+        if (ac.throttle > 0.18 && dist < 240 && Math.random() < 0.65) {
+          const nx = -Math.sin(ac.angle);
+          const ny = Math.cos(ac.angle);
+          this.sparks.push({
+            x: ac.x - nx * 2.5,
+            y: ac.y - ny * 2.5,
+            vx: ac.vx - nx * (22 + Math.random() * 14),
+            vy: ac.vy - ny * (22 + Math.random() * 14),
+            life: 0.2,
+            maxLife: 0.2,
+            color: ac.phase === 'ascent' ? '#f5b942' : '#2ef2c4',
+            size: 2.0,
+          });
+        }
+      }
+
+      // Apply gravity + thrust to Box2D body or float64 state
+      if (ac.body) {
+        const bm = ac.body.getMass();
+        ac.body.applyForceToCenter(planck.Vec2((ax - ux * g) * bm, (ay - uy * g) * bm), true);
+      } else {
+        ac.vx += (ax - ux * g) * dt;
+        ac.vy += (ay - uy * g) * dt;
+        ac.x += ac.vx * dt;
+        ac.y += ac.vy * dt;
+      }
+    }
+  }
+
+  private destroyAutoCraftIntoWreckage(ac: LiveAutoCraft, reason: string): void {
+    if (ac.destroyed) return;
+    ac.destroyed = true;
+    ac.hp = 0;
+    ac.phase = 'destroyed';
+    ac.throttle = 0;
+    if (ac.body) {
+      this.world.destroyBody(ac.body);
+      ac.body = null;
+    }
+
+    this.kesslerEvents += 1;
+    this.spawnSparkBurst(ac.x, ac.y, '#ff5c6c', 22);
+    sfx.playTouchdown(false);
+
+    // Scatter real physical alloy wreckage shards into orbit!
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + Math.random() * 0.5;
+      const kick = 6 + Math.random() * 16;
+      this.debris.push({
+        id: `auto_wreck_${ac.callsign}_${Date.now()}_${i}`,
+        tier: i === 0 ? 'medium' : 'small',
+        shellId: ac.targetShellId,
+        x: ac.x + Math.cos(a) * 1.4,
+        y: ac.y + Math.sin(a) * 1.4,
+        vx: ac.vx + Math.cos(a) * kick,
+        vy: ac.vy + Math.sin(a) * kick,
+        angle: Math.random() * Math.PI * 2,
+        omega: (Math.random() - 0.5) * 9,
+        mass: i === 0 ? 48 : 4.5,
+        radius: i === 0 ? 0.85 : 0.36,
+        material: `${ac.callsign} hull wreckage`,
+        color: '#ff7a59',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      });
+    }
+
+    this.pushToast(
+      `⚠ ${ac.callsign} (${ac.blueprintName}) DESTROYED (${reason})! Wreckage scattered in orbit.`,
+      'bad'
+    );
+  }
+
+  public getHullHealthRatio(): number {
+    let cur = 0;
+    for (const f of this.fixtures) {
+      if (!f.meta.broken) cur += Math.max(0, f.meta.hp);
+    }
+    return Math.max(0, Math.min(1, cur / this.baseHullHp));
+  }
+
+  public triggerChute(): void {
+    if (this.chuteDeployed) return;
+    const hasChute = this.fixtures.some((f) => !f.meta.broken && f.meta.defId && PARTS[f.meta.defId]?.chuteDrag);
+    if (!hasChute) {
+      this.pushToast('No intact parachute installed!', 'warn');
+      return;
+    }
+    if (this.currentAltitude > this.scaleCfg.atmosphereHeight * 1.05) {
+      this.pushToast('Too high for parachute — wait for atmosphere entry.', 'warn');
+      return;
+    }
+    this.chuteDeployed = true;
+    this.pushToast('Parachute deployed!', 'good');
+  }
+
+  public triggerNextStage(): void {
+    if (!this.blueprint.advancedStaging) {
+      this.triggerChute();
+      return;
+    }
+    this.currentStage += 1;
+    // In Advanced Mode, advancing stage decouples lower-stage fixtures cleanly
+    let detached = 0;
+    for (const item of this.fixtures) {
+      if (!item.meta.broken && item.meta.stage < this.currentStage && item.meta.kind === 'part') {
+        const def = item.meta.defId ? PARTS[item.meta.defId] : null;
+        if (def && (def.category === 'decoupler' || def.category === 'engine' || def.category === 'tank')) {
+          this.detachSingleFixture(item, true);
+          detached += 1;
+        }
+      }
+    }
+    if (detached > 0) {
+      detached += this.pruneDisconnectedFixtures('stage separation');
+      this.syncCraftMass();
+    }
+    if (this.currentStage >= 2 && this.currentAltitude < this.scaleCfg.atmosphereHeight) {
+      this.triggerChute();
+    }
+    this.pushToast(
+      detached > 0
+        ? `Stage ${this.currentStage} triggered (${detached} lower parts jettisoned)`
+        : `Stage ${this.currentStage} armed`,
+      'info'
+    );
+  }
+
+  public igniteAutopilot(): void {
+    if (this.finished) return;
+    this.guidanceEnabled = true;
+    this.manualOverrideTimer = 0;
+    if (!this.launched) {
+      this.launched = true;
+      this.pushToast('Autopilot IGNITION! Tracking flightplan line — use Mouse for tools or [W/A/D] to override.', 'good');
+    } else {
+      this.pushToast('Guidance Autopilot RE-ENGAGED — steering back onto flightplan line.', 'good');
+    }
+  }
+
+  public toggleGuidance(): void {
+    if (this.finished) return;
+    if (!this.launched) {
+      this.igniteAutopilot();
+      return;
+    }
+    this.guidanceEnabled = !this.guidanceEnabled;
+    if (this.guidanceEnabled) {
+      this.manualOverrideTimer = 0;
+      this.pushToast('Guidance Autopilot ON — steering back onto flightplan line.', 'good');
+    } else {
+      this.pushToast('Guidance OFF — Full Manual Flight (SAS active).', 'warn');
+    }
+  }
+
+  public toggleSas(): void {
+    this.sasEnabled = !this.sasEnabled;
+    this.pushToast(
+      this.sasEnabled ? 'SAS Attitude Damping ON (crisp manual steering)' : 'SAS OFF (raw Newtonian spin)',
+      'info'
+    );
+  }
+
+  public toggleAutoDefense(): void {
+    this.autoDefenseEnabled = !this.autoDefenseEnabled;
+    if (!this.autoDefenseEnabled) {
+      this.pdTarget = null;
+      this.pdMountWorld = null;
+    }
+    this.pushToast(
+      this.autoDefenseEnabled
+        ? 'Point-Defense Cannon: AUTO-INTERCEPT ON (counters incoming fast impacts)'
+        : 'Point-Defense Cannon: MANUAL ONLY ([LMB] to fire)',
+      'info'
+    );
+  }
+
+  public setTargetLock(debrisId: string | null): void {
+    this.lockedTargetId = debrisId;
+  }
+
+  public getLockedTargetDebris(): LiveDebris | null {
+    if (!this.lockedTargetId) return null;
+    const found = this.debris.find((d) => !d.removed && d.id === this.lockedTargetId);
+    if (!found) {
+      this.lockedTargetId = null;
+      return null;
+    }
+    return found;
+  }
+
+  /**
+   * Cycles Target Lock through active Conjunction derelicts, Museum-requested relics,
+   * catalog objects, and player wrecks sorted by proximity!
+   */
+  public cycleTargetLock(): LiveDebris | null {
+    const pos = this.getCraftWorldPos();
+    const candidates = this.debris
+      .filter((d) => !d.removed && (d.catalog || d.tier === 'player' || d.id === this.activeConjunction?.debrisIdA || d.id === this.activeConjunction?.debrisIdB))
+      .sort((a, b) => Math.hypot(a.x - pos.x, a.y - pos.y) - Math.hypot(b.x - pos.x, b.y - pos.y));
+    if (candidates.length === 0) {
+      this.lockedTargetId = null;
+      return null;
+    }
+    const idx = candidates.findIndex((c) => c.id === this.lockedTargetId);
+    const next = candidates[(idx + 1) % candidates.length];
+    this.lockedTargetId = next.id;
+    this.pushToast(
+      `TARGET LOCK: ${next.catalog ? `${next.catalog.catalogId} (${next.catalog.name})` : next.material}`,
+      'info'
+    );
+    return next;
+  }
+
+  private getShellIdAtAltitude(alt: number): string {
+    for (const s of this.scaleCfg.shells) {
+      if (alt >= s.minAlt - 25 && alt <= s.maxAlt + 25) return s.id;
+    }
+    if (alt > this.scaleCfg.shells[this.scaleCfg.shells.length - 1].maxAlt) {
+      return this.scaleCfg.shells[this.scaleCfg.shells.length - 1].id;
+    }
+    return this.scaleCfg.shells[0].id;
+  }
+
+  private addRingCleanup(shellId: string, deltaPct: number): void {
+    if (!shellId || deltaPct <= 0) return;
+    this.ringCleanupGained[shellId] = (this.ringCleanupGained[shellId] ?? 0) + deltaPct;
+  }
+
+  public getTotalMagClampCapacity(): number {
+    let cap = 0;
+    for (const f of this.fixtures) {
+      if (f.meta.broken || f.meta.kind !== 'part' || !f.meta.defId) continue;
+      cap += PARTS[f.meta.defId]?.magClampCapacity ?? 0;
+    }
+    return cap;
+  }
+
+  /**
+   * Releases all clamped catalog/medium objects cleanly into orbit with a gentle push-off.
+   * Useful both for emergency weight-shedding and for retrograde de-orbit slinging!
+   */
+  public releaseMagClamps(): number {
+    if (this.clampedObjects.length === 0) {
+      this.pushToast('No objects currently affixed to Mag-Lock Clamps.', 'info');
+      return 0;
+    }
+    const released = this.clampedObjects.slice();
+    let ejectedCount = 0;
+    for (const obj of released) {
+      const d = this.releaseSingleClampedObject(obj, 5.5);
+      if (d && !d.ejectedCreditGiven) {
+        const perigeeAlt = this.computePerigeeAltitude(d.x, d.y, d.vx, d.vy);
+        if (perigeeAlt < this.scaleCfg.atmosphereHeight * 0.78) {
+          this.creditDeorbitedDebris(d, 'deorbited');
+          ejectedCount += 1;
+        } else if (this.isEscapeTrajectory(d.x, d.y, d.vx, d.vy)) {
+          this.creditDeorbitedDebris(d, 'exited');
+          ejectedCount += 1;
+        }
+      }
+    }
+    this.syncCraftMass();
+    sfx.playMetalClank(false);
+    this.pushToast(
+      ejectedCount > 0
+        ? `Mag-Clamps released (${released.length} object(s) — ${ejectedCount} entered re-entry decay!)`
+        : `Mag-Clamps released (${released.length} object(s) detached).`,
+      ejectedCount > 0 ? 'good' : 'warn'
+    );
+    return released.length;
+  }
+
+  /**
+   * Fires a deployable drag-sail onto the nearest untagged large Catalog/Player/Medium derelict
+   * within 42 m, forcing it into continuous retrograde decay for immediate De-orbit Bounty + RP.
+   */
+  public deployDragSail(): boolean {
+    if (this.dragSailCharges <= 0) {
+      this.pushToast('No Drag-Sail charges available (install a Drag-Sail Tagger Pod).', 'warn');
+      return false;
+    }
+    const craftPos = this.getCraftWorldPos();
+    let best: LiveDebris | null = null;
+    let bestDist = 42;
+    for (const d of this.debris) {
+      if (d.removed || d.dragSailDeployed) continue;
+      if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
+      const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = d;
+      }
+    }
+    if (!best) {
+      this.pushToast('No large derelict within 42 m to tag with a Drag-Sail.', 'warn');
+      return false;
+    }
+
+    this.dragSailCharges -= 1;
+    best.dragSailDeployed = true;
+    if (!best.ejectedCreditGiven) {
+      this.creditDeorbitedDebris(best);
+    }
+    sfx.playEjectPing();
+    this.spawnSparkBurst(best.x, best.y, '#ff9b6a', 12);
+    this.pushToast(
+      `Drag-Sail deployed on ${best.catalog?.catalogId ?? best.material}! De-orbiting for bounty.`,
+      'good'
+    );
+    return true;
+  }
+
+  public abortAndFinish(): void {
+    if (this.finished) return;
+    const alt = this.currentAltitude;
+    if (alt > this.scaleCfg.atmosphereHeight * 0.7) {
+      this.finishMission('stranded', null, this.currentSpeed);
+    } else if (alt <= 2.5 && this.currentSpeed < 16) {
+      const pos = this.getCraftWorldPos();
+      const zone = getSurfaceZoneAtAngle(Math.atan2(pos.x, pos.y));
+      this.finishMission('landed', zone, this.currentSpeed);
+    } else {
+      this.finishMission('crashed', null, this.currentSpeed);
+    }
+  }
+
+  public step(realDt: number, input: FlightInput): void {
+    if (this.finished) return;
+
+    // Update toast lifetimes & impact slow-mo timers in real wall-clock time
+    for (let i = this.toasts.length - 1; i >= 0; i--) {
+      this.toasts[i].ttl -= realDt;
+      if (this.toasts[i].ttl <= 0) this.toasts.splice(i, 1);
+    }
+    if (this.impactCooldownRealSec > 0) {
+      this.impactCooldownRealSec = Math.max(0, this.impactCooldownRealSec - realDt);
+    }
+
+    // Clamp timewarp safely when thrusting, shooting, or near ground
+    let effectiveWarp = this.timeWarp;
+    if (this.throttle > 0.05 || input.fireGun || this.currentAltitude < this.scaleCfg.atmosphereHeight * 0.6) {
+      effectiveWarp = Math.min(effectiveWarp, 2);
+    }
+
+    // Impact / Thermal Slow-Mo Cam time dilation (brief dramatic slow-down, then smooth ease back to 1.0x)
+    if (this.impactFocus) {
+      this.impactFocus.remainingRealSec -= realDt;
+      if (this.impactFocus.remainingRealSec <= 0) {
+        this.impactFocus = null;
+      } else {
+        const progress = 1 - this.impactFocus.remainingRealSec / this.impactFocus.durationRealSec;
+        const baseScale = this.impactFocus.severity === 'heat' ? 0.24 : 0.14;
+        const slowScale = progress < 0.7 ? baseScale : baseScale + ((progress - 0.7) / 0.3) * (1 - baseScale);
+        this.impactFocus.timeScale = slowScale;
+        effectiveWarp = slowScale;
+      }
+    }
+
+    const totalSimDt = Math.min(0.25, realDt * effectiveWarp);
+    const subSteps = Math.max(1, Math.min(16, Math.ceil(totalSimDt / (1 / 60))));
+    const dt = totalSimDt / subSteps;
+
+    for (let s = 0; s < subSteps; s++) {
+      this.stepPhysicsSubstep(dt, input);
+      if (this.finished) break;
+    }
+
+    // Recompute trajectory prediction ~8 times/sec (faster during closed-loop deorbit burn!)
+    this.predictTimer += realDt;
+    const predInterval = this.guidancePhase === 'deorbit' ? 0.04 : 0.11;
+    if (this.predictTimer >= predInterval) {
+      this.predictTimer = 0;
+      this.updatePrediction();
+    }
+  }
+
+  private steerTowardAngle(targetAngle: number, maxTorque: number): number {
+    const curAngle = this.craftBody.getAngle();
+    const curOmega = this.craftBody.getAngularVelocity();
+    const inertia = Math.max(25, this.craftBody.getInertia());
+    let err = targetAngle - curAngle;
+    while (err > Math.PI) err -= Math.PI * 2;
+    while (err < -Math.PI) err += Math.PI * 2;
+
+    // Critically-damped PD attitude controller scaled to craft moment of inertia
+    const desiredOmega = Math.max(-3.0, Math.min(3.0, err * 4.4));
+    const torqueCmd = (desiredOmega - curOmega) * inertia * 7.5;
+    const clamped = Math.max(-maxTorque, Math.min(maxTorque, torqueCmd));
+    this.craftBody.applyTorque(clamped, true);
+    return Math.abs(err);
+  }
+
+  private applyGuidanceControl(
+    dt: number,
+    ux: number,
+    uy: number,
+    gMag: number,
+    craftVel: { x: number; y: number },
+    activeThrust: number,
+    craftMass: number,
+    maxTorque: number
+  ): void {
+    const cfg = this.scaleCfg;
+    const targetShell =
+      cfg.shells.find((s) => s.id === this.flightPlan.targetShellId) ?? cfg.shells[0];
+    const targetAlt = this.flightPlan.stayInLowestRing ? cfg.shells[0].targetAlt : targetShell.targetAlt;
+    const vCirc = getCircularSpeed(cfg, targetAlt);
+    const alt = this.currentAltitude;
+
+    // Unit clockwise tangent (prograde)
+    const tx = uy;
+    const ty = -ux;
+    const vr = craftVel.x * ux + craftVel.y * uy;
+    const vt = craftVel.x * tx + craftVel.y * ty;
+    const speed = Math.hypot(craftVel.x, craftVel.y);
+    const maxAcc = Math.max(0.1, activeThrust / Math.max(1, craftMass));
+
+    const remainingSweep = this.planEstimate.totalSweep - this.angleSwept;
+    const deorbitLeadArc = Math.min(1.25, Math.max(0.85, this.planEstimate.totalSweep * 0.22));
+
+    if (alt >= targetAlt * 0.88 && vt >= vCirc * 0.94) {
+      this.ascentDone = true;
+    }
+
+    // Phase transitions
+    if (this.enteredDeorbit && alt < cfg.atmosphereHeight * 0.72 && vr < -2) {
+      this.guidancePhase = 'landing';
+    } else if (
+      this.enteredDeorbit ||
+      (this.ascentDone && remainingSweep <= deorbitLeadArc)
+    ) {
+      this.enteredDeorbit = true;
+      this.guidancePhase = 'deorbit';
+    } else if (!this.ascentDone) {
+      this.guidancePhase = 'ascent';
+    } else {
+      this.guidancePhase = 'cruise';
+    }
+
+    if (this.guidancePhase === 'ascent') {
+      // Fuel-efficient gravity turn: ballistic vertical energy to targetAlt + crisp prograde acceleration
+      const altErr = Math.max(0, targetAlt - alt);
+      const centAcc = (vt * vt) / Math.max(1, cfg.planetRadius + alt);
+      const gEff = Math.max(0.5, gMag - centAcc);
+      // Exact vertical speed needed to coast cleanly to targetAlt with minimal gravity loss
+      const vrDes = Math.min(vCirc * 0.62, Math.sqrt(2 * gEff * altErr) * 0.92);
+      // Start pitching smoothly into prograde right after clearing the pad
+      const turnBlend = alt < 15 ? 0 : Math.min(1, Math.pow((alt - 15) / Math.max(30, targetAlt * 0.42), 0.75));
+      const vtDes = vCirc * turnBlend;
+
+      const dvR = vrDes - vr;
+      const dvT = vtDes - vt;
+      const ax = ux * (dvR * 2.4 + gEff * 0.45) + tx * (dvT * 2.4);
+      const ay = uy * (dvR * 2.4 + gEff * 0.45) + ty * (dvT * 2.4);
+      const aMag = Math.hypot(ax, ay);
+
+      const targetAngle = Math.atan2(-ax, ay);
+      const angErr = this.steerTowardAngle(targetAngle, maxTorque);
+      const align = Math.max(0, Math.cos(angErr));
+      const desiredThr = angErr < 0.72 ? Math.min(1, (aMag / maxAcc) * align) : 0;
+      this.throttle += (desiredThr - this.throttle) * Math.min(1, dt * 16);
+      return;
+    }
+
+    if (this.guidancePhase === 'cruise') {
+      // Fuel-frugal orbital cruise: coast fuel-free with cork scoop pointed prograde inside the corridor,
+      // and use crisp tangential/slight-radial burns only when actually outside the corridor!
+      const altErr = targetAlt - alt;
+      const altDeadband = Math.max(28, targetAlt * 0.11);
+      const spdDeadband = Math.max(4.5, vCirc * 0.04);
+
+      const needCorrection =
+        Math.abs(altErr) > altDeadband || Math.abs(vCirc - vt) > spdDeadband || Math.abs(vr) > vCirc * 0.12;
+
+      if (!needCorrection) {
+        // Pure zero-fuel orbital coast with nose & cork scoop aimed straight prograde!
+        this.throttle = 0;
+        const progradeAngle = Math.atan2(-tx, ty);
+        this.steerTowardAngle(progradeAngle, maxTorque);
+      } else {
+        const vrDes = Math.max(-vCirc * 0.14, Math.min(vCirc * 0.14, altErr * 0.18));
+        // In orbital mechanics, raising speed slightly raises opposite-side altitude cleanly
+        const vtDes = vCirc + Math.max(-vCirc * 0.08, Math.min(vCirc * 0.08, altErr * 0.06));
+        const dvR = vrDes - vr;
+        const dvT = vtDes - vt;
+        const ax = ux * dvR * 0.75 + tx * dvT * 1.4;
+        const ay = uy * dvR * 0.75 + ty * dvT * 1.4;
+        const aMag = Math.hypot(ax, ay);
+        const targetAngle = Math.atan2(-ax, ay);
+        const angErr = this.steerTowardAngle(targetAngle, maxTorque);
+        const desiredThr = angErr < 0.35 ? Math.min(0.8, (aMag / maxAcc) * 0.9) : 0;
+        this.throttle += (desiredThr - this.throttle) * Math.min(1, dt * 12);
+      }
+      return;
+    }
+
+    if (this.guidancePhase === 'deorbit') {
+      // Closed-loop landing-spot burn using live predictedLandingAngle!
+      const targetLand = normalizeAngle(this.flightPlan.landingAngle);
+      let needRetro = false;
+      let needPro = false;
+      let burnStrength = 0.65;
+
+      if (this.predictedLandingAngle === null) {
+        needRetro = true;
+        burnStrength = 0.75;
+      } else {
+        let err = normalizeAngle(this.predictedLandingAngle - targetLand);
+        if (err > Math.PI) err -= Math.PI * 2;
+        if (err > 0.05) {
+          needRetro = true;
+          burnStrength = Math.min(0.85, 0.25 + err * 1.8);
+        } else if (err < -0.09 && alt > cfg.atmosphereHeight * 0.85) {
+          needPro = true;
+          burnStrength = Math.min(0.55, 0.2 + Math.abs(err) * 1.4);
+        }
+      }
+
+      if (needRetro && speed > 4) {
+        const retroAngle = Math.atan2(craftVel.x, -craftVel.y);
+        const angErr = this.steerTowardAngle(retroAngle, maxTorque);
+        const desiredThr = angErr < 0.38 ? burnStrength : 0;
+        this.throttle += (desiredThr - this.throttle) * Math.min(1, dt * 12);
+      } else if (needPro && speed > 4) {
+        const proAngle = Math.atan2(-craftVel.x, craftVel.y);
+        const angErr = this.steerTowardAngle(proAngle, maxTorque);
+        const desiredThr = angErr < 0.38 ? burnStrength : 0;
+        this.throttle += (desiredThr - this.throttle) * Math.min(1, dt * 12);
+      } else {
+        // Right on target landing zone — coast upright into atmosphere!
+        this.throttle = 0;
+        const upAngle = Math.atan2(-ux, uy);
+        this.steerTowardAngle(upAngle, maxTorque);
+      }
+      return;
+    }
+
+    // 'landing' phase: chute + soft retro cushion if descending too fast
+    if (!this.chuteDeployed && alt < cfg.atmosphereHeight * 0.65) {
+      const hasChute = this.fixtures.some((f) => !f.meta.broken && f.meta.defId && PARTS[f.meta.defId]?.chuteDrag);
+      if (hasChute) this.triggerChute();
+    }
+    const upAngle = Math.atan2(-ux, uy);
+    const angErr = this.steerTowardAngle(upAngle, maxTorque);
+    const safeTouchdownTarget = this.chuteDeployed ? -9.5 : -6.5;
+    if (vr < safeTouchdownTarget && alt < cfg.atmosphereHeight * 0.45 && angErr < 0.45 && this.fuel > 0) {
+      const brakeAcc = (-vr + safeTouchdownTarget) * 1.2 + gMag;
+      this.throttle = Math.min(0.95, brakeAcc / maxAcc);
+    } else {
+      this.throttle = 0;
+    }
+  }
+
+  private stepPhysicsSubstep(dt: number, input: FlightInput): void {
+    this.elapsedSec += dt;
+
+    const craftPos = this.getCraftWorldPos();
+    const craftVel = this.getCraftWorldVel();
+    const r = Math.hypot(craftPos.x, craftPos.y);
+    const alt = Math.max(0, r - this.scaleCfg.planetRadius - this.craftBottomOffset);
+    this.currentAltitude = alt;
+    if (alt > this.maxAltitudeReached) this.maxAltitudeReached = alt;
+    const speed = Math.hypot(craftVel.x, craftVel.y);
+    this.currentSpeed = speed;
+
+    // Track cumulative clockwise orbital sweep angle around planet
+    const thetaNow = normalizeAngle(Math.atan2(craftPos.x, craftPos.y));
+    let dTheta = thetaNow - this.lastOrbitTheta;
+    if (dTheta < -Math.PI) dTheta += Math.PI * 2;
+    if (dTheta > Math.PI) dTheta -= Math.PI * 2;
+    if (this.launched && alt > 20) {
+      this.angleSwept = Math.max(0, this.angleSwept + dTheta);
+    }
+    this.lastOrbitTheta = thetaNow;
+
+    // 2. Gravity on craft
+    const ux = craftPos.x / Math.max(1, r);
+    const uy = craftPos.y / Math.max(1, r);
+    const gMag = this.mu / (r * r);
+    const craftMass = this.craftBody.getMass();
+    this.craftBody.applyForceToCenter(planck.Vec2(-ux * gMag * craftMass, -uy * gMag * craftMass), true);
+
+    // 3. Gather active propulsion, torque, chutes, tools
+    const craftAngle = this.craftBody.getAngle();
+    const noseX = -Math.sin(craftAngle);
+    const noseY = Math.cos(craftAngle);
+
+    let activeThrust = 0;
+    let activeIspWeight = 0;
+    let totalTorqueAuthority = 0;
+    let totalChuteDrag = 0;
+    const gunMounts: { x: number; y: number; range: number; cooldown: number }[] = [];
+    const magnetMounts: { x: number; y: number }[] = [];
+
+    for (const item of this.fixtures) {
+      if (item.meta.broken || item.meta.kind !== 'part' || !item.meta.defId) continue;
+      const def = PARTS[item.meta.defId];
+      if (!def) continue;
+      const stageActive = !this.blueprint.advancedStaging || item.meta.stage >= this.currentStage;
+      if (def.thrust && def.isp && stageActive) {
+        const t = def.thrust * this.propulsionScale.thrustMul;
+        const isp = def.isp * this.propulsionScale.ispMul;
+        activeThrust += t;
+        activeIspWeight += t * isp;
+      }
+      if (def.rcsTorque) totalTorqueAuthority += def.rcsTorque;
+      if (def.chuteDrag) totalChuteDrag += def.chuteDrag;
+      if (def.toolType === 'gun') {
+        gunMounts.push({
+          x: item.meta.cx,
+          y: item.meta.cy,
+          range: def.pdRange ?? 58,
+          cooldown: def.pdCooldown ?? 0.16,
+        });
+      }
+      if (def.toolType === 'magnet') magnetMounts.push({ x: item.meta.cx, y: item.meta.cy });
+    }
+    // Prefer upgraded Rotary PD if multiple cannons mounted
+    gunMounts.sort((a, b) => b.range - a.range);
+
+    const inertia = Math.max(25, this.craftBody.getInertia());
+    const maxTorque = Math.max(inertia * 9.0, totalTorqueAuthority * 2.5);
+
+    // 4. Flight Controls: Manual Override vs. Line-Following Guidance Autopilot + Crisp SAS Damping
+    const manualKeyActive =
+      input.throttleUp || input.throttleDown || input.rotateLeft || input.rotateRight;
+
+    if (manualKeyActive) {
+      this.manualOverrideTimer = 2.2; // hold manual authority briefly after releasing keys
+      if (input.throttleUp) this.throttle = Math.min(1, this.throttle + dt * 2.4);
+      if (input.throttleDown) this.throttle = Math.max(0, this.throttle - dt * 3.2);
+      if (this.throttle > 0.02 && !this.launched) this.launched = true;
+      this.guidancePhase = this.guidanceEnabled ? 'override' : 'manual';
+    } else if (this.manualOverrideTimer > 0) {
+      this.manualOverrideTimer = Math.max(0, this.manualOverrideTimer - dt);
+      this.guidancePhase = this.guidanceEnabled ? 'override' : 'manual';
+    }
+
+    const autopilotControlling =
+      this.launched && this.guidanceEnabled && !manualKeyActive && this.manualOverrideTimer <= 0;
+
+    if (!this.launched) {
+      this.guidancePhase = 'pad';
+    } else {
+      if (!this.checkedLiftoffConnectivity) {
+        this.checkedLiftoffConnectivity = true;
+        const loose = this.pruneDisconnectedFixtures('unattached at liftoff');
+        if (loose > 0) {
+          this.syncCraftMass();
+          this.pushToast(`${loose} unattached segment(s) broke away at liftoff! Brace with trusses.`, 'warn');
+        }
+      }
+      if (autopilotControlling) {
+        this.applyGuidanceControl(dt, ux, uy, gMag, craftVel, activeThrust, craftMass, maxTorque);
+      } else {
+        if (!this.guidanceEnabled) this.guidancePhase = 'manual';
+        // Crisp, responsive inertia-scaled manual rotation + SAS angular velocity damping!
+        const curOmega = this.craftBody.getAngularVelocity();
+        if (input.rotateLeft || input.rotateRight) {
+          const targetOmega = input.rotateLeft ? 2.5 : -2.5;
+          const torqueCmd = Math.max(-maxTorque, Math.min(maxTorque, (targetOmega - curOmega) * inertia * 9.5));
+          this.craftBody.applyTorque(torqueCmd, true);
+        } else if (this.sasEnabled) {
+          // SAS stops rotational drift crisply when keys are released!
+          const dampTorque = Math.max(-maxTorque, Math.min(maxTorque, -curOmega * inertia * 8.5));
+          this.craftBody.applyTorque(dampTorque, true);
+        }
+      }
+    }
+
+    // Apply engine thrust & propellant burn
+    if (this.throttle > 0.01 && this.fuel > 0 && activeThrust > 0) {
+      const effIsp = activeIspWeight / activeThrust;
+      const fMag = activeThrust * this.throttle;
+      const burnKg = (fMag / Math.max(1, effIsp)) * dt;
+      const actualBurn = Math.min(this.fuel, burnKg);
+      this.fuel -= actualBurn;
+
+      const scale = actualBurn / Math.max(1e-6, burnKg);
+      this.craftBody.applyForceToCenter(
+        planck.Vec2(noseX * fMag * scale, noseY * fMag * scale),
+        true
+      );
+
+      // Exhaust schematic sparks
+      if (Math.random() < 0.75) {
+        const tailLocal = this.craftBody.getWorldPoint(planck.Vec2(0, -2.6));
+        this.sparks.push({
+          x: this.originX + tailLocal.x,
+          y: this.originY + tailLocal.y,
+          vx: craftVel.x - noseX * (32 + Math.random() * 20) + (Math.random() - 0.5) * 6,
+          vy: craftVel.y - noseY * (32 + Math.random() * 20) + (Math.random() - 0.5) * 6,
+          life: 0.22,
+          maxLife: 0.22,
+          color: '#f5b942',
+          size: 2.3,
+        });
+      }
+    }
+
+    // Smooth mass update when fuel/cargo shifts noticeably
+    if (Math.abs(this.fuel - this.lastMassSyncFuel) > Math.max(8, this.maxFuel * 0.025)) {
+      this.syncCraftMass();
+      this.lastMassSyncFuel = this.fuel;
+    }
+
+    // 5. Point-Defense Kinetic Cannon (Manual [LMB] OR Automatic Defensive Intercept!)
+    if (this.gunCooldown > 0) this.gunCooldown -= dt;
+    this.pdTarget = null;
+    this.pdMountWorld = null;
+    if (gunMounts.length > 0 && this.ammo > 0) {
+      if (input.fireGun) {
+        if (this.gunCooldown <= 0) {
+          this.fireKineticCannon(gunMounts[0], input.aimWorldX, input.aimWorldY);
+        }
+      } else if (this.autoDefenseEnabled && this.launched) {
+        this.runAutoPointDefense(gunMounts[0], craftPos, craftVel);
+      }
+    }
+
+    // 6. Right-Mouse Magnetic Tractor Pull (gentle momentum-respecting pull — align with scrap!)
+    if (input.magnetActive && magnetMounts.length > 0) {
+      const mLocal = this.craftBody.getWorldPoint(planck.Vec2(magnetMounts[0].x, magnetMounts[0].y));
+      const mWorldX = this.originX + mLocal.x;
+      const mWorldY = this.originY + mLocal.y;
+      this.tractorMountWorld = { x: mWorldX, y: mWorldY };
+      this.tractorAimWorld = { x: input.aimWorldX, y: input.aimWorldY };
+      this.tractorBeamActive = true;
+
+      const maxRange = 46;
+      // Validate existing lock
+      if (this.tractorTarget) {
+        const t = this.tractorTarget;
+        const distFromMount = Math.hypot(t.x - mWorldX, t.y - mWorldY);
+        if (t.removed || !t.body || distFromMount > maxRange + 6) {
+          this.tractorTarget = null;
+        }
+      }
+
+      // Acquire nearest debris near mouse cursor within tractor range
+      if (!this.tractorTarget) {
+        let bestDist = 14;
+        let bestDebris: LiveDebris | null = null;
+        for (const d of this.debris) {
+          if (d.removed || !d.body) continue;
+          const distMount = Math.hypot(d.x - mWorldX, d.y - mWorldY);
+          if (distMount > maxRange) continue;
+          const distCursor = Math.hypot(d.x - input.aimWorldX, d.y - input.aimWorldY);
+          if (distCursor < bestDist + d.radius) {
+            bestDist = distCursor;
+            bestDebris = d;
+          }
+        }
+        this.tractorTarget = bestDebris;
+      }
+
+      const targetBody = this.tractorTarget?.body ?? null;
+      if (this.tractorTarget && targetBody) {
+        const target = this.tractorTarget;
+        // Clamp pull aim point within beam range around magnet mount
+        let dragWX = input.aimWorldX;
+        let dragWY = input.aimWorldY;
+        const aimDx = dragWX - mWorldX;
+        const aimDy = dragWY - mWorldY;
+        const aimDist = Math.hypot(aimDx, aimDy);
+        if (aimDist > maxRange - 2) {
+          dragWX = mWorldX + (aimDx / aimDist) * (maxRange - 2);
+          dragWY = mWorldY + (aimDy / aimDist) * (maxRange - 2);
+        }
+
+        const dragLocal = this.toLocal(dragWX, dragWY);
+        const dp = targetBody.getPosition();
+        const dv = targetBody.getLinearVelocity();
+        const ex = dragLocal.x - dp.x;
+        const ey = dragLocal.y - dp.y;
+        const eDist = Math.hypot(ex, ey);
+        const rvx = dv.x - craftVel.x;
+        const rvy = dv.y - craftVel.y;
+
+        // Momentum-respecting magnetic pull: smooth bounded acceleration toward cursor,
+        // very light damping so fast objects curve rather than snapping dead-still!
+        const dirX = eDist > 0.2 ? ex / eDist : 0;
+        const dirY = eDist > 0.2 ? ey / eDist : 0;
+        const ramp = Math.min(1, eDist / 6.0);
+        const maxAccelForSmall = 18.0; // m/s^2 max pull accel on light objects
+        const maxEmitterForce = 260; // N total emitter ceiling (heavy derelicts tug slowly!)
+        const pullMag = Math.min(maxEmitterForce, target.mass * maxAccelForSmall * ramp);
+
+        // Very gentle velocity damping (0.55) so momentum stays real and you still need alignment
+        const dampMag = Math.min(maxEmitterForce * 0.25, target.mass * 0.55);
+        const fx = dirX * pullMag - rvx * dampMag;
+        const fy = dirY * pullMag - rvy * dampMag;
+
+        targetBody.applyForceToCenter(planck.Vec2(fx, fy), true);
+        // Newton's 3rd Law: equal & opposite reaction force at magnet mount!
+        this.craftBody.applyForce(planck.Vec2(-fx * 0.65, -fy * 0.65), mLocal, true);
+      }
+    } else {
+      // Check if a released debris object was slung into atmospheric decay!
+      if (this.tractorTarget && !this.tractorTarget.removed && !this.tractorTarget.ejectedCreditGiven) {
+        const t = this.tractorTarget;
+        const perigeeAlt = this.computePerigeeAltitude(t.x, t.y, t.vx, t.vy);
+        if (perigeeAlt < this.scaleCfg.atmosphereHeight * 0.78) {
+          this.creditDeorbitedDebris(t);
+          sfx.playEjectPing();
+          this.pushToast(
+            `Tractor sling ejected ${t.catalog?.catalogId ?? t.material} into re-entry orbit!`,
+            'good'
+          );
+        }
+      }
+      this.tractorTarget = null;
+      this.tractorBeamActive = false;
+      this.tractorMountWorld = null;
+      this.tractorAimWorld = null;
+    }
+
+    // 7. Atmosphere Drag, Auto-Chute (Simple Mode), & Speed Envelope Thermal Stress
+    if (alt < this.scaleCfg.atmosphereHeight && this.launched) {
+      const hRatio = Math.max(0, 1 - alt / this.scaleCfg.atmosphereHeight);
+      const airDensity = hRatio * hRatio;
+      const radialSpeed = craftVel.x * ux + craftVel.y * uy;
+
+      if (
+        !this.blueprint.advancedStaging &&
+        !this.chuteDeployed &&
+        totalChuteDrag > 0 &&
+        radialSpeed < -6 &&
+        alt < this.scaleCfg.atmosphereHeight * 0.62
+      ) {
+        this.chuteDeployed = true;
+        this.pushToast('Simple Mode: Parachute auto-deployed for touchdown!', 'good');
+      }
+
+      // Wide scoops create real aerodynamic drag penalty during ascent & re-entry
+      let minLX = 0;
+      let maxLX = 0;
+      for (const f of this.fixtures) {
+        if (f.meta.broken) continue;
+        if (f.meta.a && f.meta.b) {
+          minLX = Math.min(minLX, f.meta.a.x, f.meta.b.x);
+          maxLX = Math.max(maxLX, f.meta.a.x, f.meta.b.x);
+        } else {
+          minLX = Math.min(minLX, f.meta.cx - f.meta.w * 0.5);
+          maxLX = Math.max(maxLX, f.meta.cx + f.meta.w * 0.5);
+        }
+      }
+      const craftSpanX = Math.max(1.6, maxLX - minLX);
+      const aeroDragCoeff = 0.28 + craftSpanX * 0.045;
+
+      const rawDragForce = this.chuteDeployed
+        ? totalChuteDrag * 2.4 * airDensity * speed * speed
+        : aeroDragCoeff * 0.085 * airDensity * speed * speed;
+      const maxBrakeForce = ((speed * craftMass) / Math.max(dt, 1e-4)) * 0.65;
+      const dragForce = Math.min(rawDragForce, maxBrakeForce);
+      if (speed > 0.1) {
+        this.craftBody.applyForceToCenter(
+          planck.Vec2(-(craftVel.x / speed) * dragForce, -(craftVel.y / speed) * dragForce),
+          true
+        );
+      }
+
+      // Gently align craft upright under open parachute
+      if (this.chuteDeployed) {
+        const upAngle = Math.atan2(-ux, uy);
+        let diff = upAngle - craftAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.craftBody.applyTorque(diff * 2200 - this.craftBody.getAngularVelocity() * 900, true);
+      }
+    }
+
+    // Speed envelope evaluation, steep re-entry heating & thermal slow-mo reaction warning
+    const prevThermal = this.thermalStress;
+    const radialVelNow = craftVel.x * ux + craftVel.y * uy;
+    const steepReentryHeat =
+      this.launched &&
+      alt < this.scaleCfg.atmosphereHeight * 0.85 &&
+      radialVelNow < -16 &&
+      speed > this.targetOrbitalSpeed * 0.82 &&
+      !this.chuteDeployed;
+
+    if (!this.launched || alt < this.scaleCfg.atmosphereHeight * 0.7) {
+      this.speedStatus = 'surface';
+      if (steepReentryHeat) {
+        const heatRate = 18 + ((speed - this.targetOrbitalSpeed * 0.82) / Math.max(1, this.targetOrbitalSpeed)) * 60;
+        this.thermalStress += dt * heatRate;
+      } else {
+        this.thermalStress = Math.max(0, this.thermalStress - dt * 16);
+      }
+    } else if (speed > this.planEstimate.maxSafeSpeed) {
+      this.speedStatus = 'high';
+      const excessRatio = (speed - this.planEstimate.maxSafeSpeed) / Math.max(1, this.targetOrbitalSpeed);
+      if (excessRatio > 0.1) {
+        this.thermalStress += dt * (14 + excessRatio * 58);
+      }
+    } else if (speed < this.planEstimate.minSafeSpeed) {
+      this.speedStatus = 'low';
+      this.thermalStress = Math.max(0, this.thermalStress - dt * 10);
+    } else {
+      this.speedStatus = 'nominal';
+      this.thermalStress = Math.max(0, this.thermalStress - dt * 14);
+    }
+
+    if (this.thermalStress < 22) {
+      this.heatWarningArmed = true;
+    } else if (this.heatWarningArmed && this.thermalStress >= 42 && this.thermalStress > prevThermal) {
+      this.heatWarningArmed = false;
+      this.pushToast('THERMAL BUILDUP CRITICAL! Cut throttle [X], burn retrograde, or deploy chute!', 'bad');
+      this.triggerImpactSlowMo(
+        0,
+        1.4,
+        `THERMAL CRITICAL · ${Math.round(this.thermalStress)}% — COUNTER NOW!`,
+        'heat'
+      );
+    }
+
+    if (this.thermalStress >= 100) {
+      this.finishMission('burned_up', null, speed);
+      return;
+    }
+
+    // Decay camera impact shake smoothly
+    if (this.shakeIntensity > 0.01) {
+      this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 18);
+    } else {
+      this.shakeIntensity = 0;
+    }
+
+    // Track current air density for subtle flight ambience soundscape
+    this.currentAirDensity =
+      alt < this.scaleCfg.atmosphereHeight
+        ? Math.pow(Math.max(0, 1 - alt / this.scaleCfg.atmosphereHeight), 2)
+        : 0;
+
+    // Moon Easter Egg: physically flying out to the quiet lunar body on the far outskirts beyond GEO!
+    const moon = getMoonWorldPos(this.scaleCfg);
+    const distToMoon = Math.hypot(craftPos.x - moon.x, craftPos.y - moon.y);
+    if (
+      this.launched &&
+      distToMoon <= moon.radius + Math.max(140, this.scaleCfg.planetRadius * 0.09) &&
+      !this.stateRef.moonDiscovered &&
+      !this.moonDiscoveredNow
+    ) {
+      this.moonDiscoveredNow = true;
+      sfx.playNewspaper();
+      this.pushToast(
+        '🌙 MOON DISCOVERED! Sampled a jar of "Moon dust? (Probably)" — unlocked for the Museum!',
+        'rare'
+      );
+    }
+
+    // Escape check (far enough beyond the outskirts Moon so curious pilots can reach it without early cutoff!)
+    const outerMaxAlt = this.scaleCfg.shells[this.scaleCfg.shells.length - 1].maxAlt;
+    const vEscape = Math.sqrt((2 * this.mu) / Math.max(1, r));
+    if (alt > outerMaxAlt * 4.35 && speed > vEscape * 0.98) {
+      this.finishMission('escaped', null, speed);
+      return;
+    }
+
+    // 8. Surface Ground Contact / Launch Pad Support / Touchdown Detection
+    if (alt <= 0.12) {
+      const radialVel = craftVel.x * ux + craftVel.y * uy;
+      if (!this.launched || this.maxAltitudeReached < 25) {
+        // Resting / spooling up on Home Pad
+        const padR = this.scaleCfg.planetRadius + this.craftBottomOffset;
+        const clampedLocal = this.toLocal(ux * padR, uy * padR);
+        this.craftBody.setPosition(planck.Vec2(clampedLocal.x, clampedLocal.y));
+        if (radialVel < 0) {
+          this.craftBody.setLinearVelocity(planck.Vec2(craftVel.x - ux * radialVel, craftVel.y - uy * radialVel));
+        }
+        this.craftBody.setAngularVelocity(0);
+      } else if (radialVel <= 0) {
+        // Touchdown!
+        const landAngle = normalizeAngle(Math.atan2(craftPos.x, craftPos.y));
+        const zone = getSurfaceZoneAtAngle(landAngle);
+        const safeSpeed = this.chuteDeployed ? 22 : 15;
+        if (speed <= safeSpeed) {
+          sfx.playTouchdown(true);
+          this.finishMission('landed', zone, speed);
+        } else {
+          sfx.playTouchdown(false);
+          this.finishMission('crashed', zone, speed);
+        }
+        return;
+      }
+    }
+
+    // 9. Update orbital debris + autonomous fleet launches + conjunctions + micro-dust + outer-shell hazards + Mag-Lock Clamps
+    this.updateDebrisBubbleAndGravity(dt, craftPos);
+    this.updateAutoCrafts(dt, craftPos);
+    this.updateConjunctionEvent(dt, alt, craftPos, craftVel);
+    this.updateMicroDustFlux(dt, alt, craftVel);
+    this.updateOuterShellHazards(dt, alt, craftPos, craftVel);
+    this.updateMagClamps();
+
+    // 10. Step Box2D world
+    this.world.step(dt, 8, 3);
+
+    // 11. Process queued collision outcomes safely outside Box2D callbacks
+    this.processPendingCollisions();
+
+    // 12. Update active bullets
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      const b = this.bullets[i];
+      b.ttl -= dt;
+      if (b.ttl <= 0) {
+        this.world.destroyBody(b.body);
+        this.bullets.splice(i, 1);
+      }
+    }
+
+    // 13. Floating-origin recentering (keeps Box2D coordinates inside [-80m, +80m] even at Earth scale!)
+    const localPos = this.craftBody.getPosition();
+    if (Math.hypot(localPos.x, localPos.y) > 80) {
+      this.shiftFloatingOrigin(localPos.x, localPos.y);
+    }
+
+    // 14. Update sparks & Kessler background checks
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const sp = this.sparks[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.life -= dt;
+      if (sp.life <= 0) this.sparks.splice(i, 1);
+    }
+
+    this.kesslerTimer += dt;
+    if (this.kesslerTimer >= 1.5) {
+      this.kesslerTimer = 0;
+      this.checkKesslerFragmentation();
+    }
+
+    // 15. Guideline offset tracking
+    this.updateGuidelineOffset(craftPos);
+  }
+
+  /**
+   * Dynamic orbital event: occasionally spawns a converging pair of medium derelicts ahead of the craft!
+   * Deflecting, drag-sailing, capturing, or vaporizing one prevents a Kessler cloud and pays a bonus + cleanup boost.
+   */
+  private updateConjunctionEvent(
+    dt: number,
+    alt: number,
+    craftPos: { x: number; y: number },
+    craftVel: { x: number; y: number }
+  ): void {
+    const cfg = this.scaleCfg;
+    if (!this.launched || alt < cfg.atmosphereHeight * 1.05) return;
+
+    // Spawn at most one dynamic conjunction per mission once cruising in orbit
+    if (!this.activeConjunction && !this.conjunctionSpawnedThisRun && this.elapsedSec > 24 && this.missionNumber >= 2) {
+      const speed = Math.hypot(craftVel.x, craftVel.y);
+      if (speed > 20) {
+        this.conjunctionSpawnedThisRun = true;
+        const shellId = this.getShellIdAtAltitude(alt);
+        const fwdX = craftVel.x / speed;
+        const fwdY = craftVel.y / speed;
+        const rightX = -fwdY;
+        const rightY = fwdX;
+
+        const leadDist = 115;
+        const meetX = craftPos.x + fwdX * leadDist;
+        const meetY = craftPos.y + fwdY * leadDist;
+        const countdown = 26;
+        const closeSpeed = 3.2; // each approaches meeting point at 3.2 m/s laterally
+        const sep = closeSpeed * countdown;
+
+        const idA = `conjA_${Date.now()}`;
+        const idB = `conjB_${Date.now()}`;
+
+        this.debris.push(
+          {
+            id: idA,
+            tier: 'medium',
+            shellId,
+            x: meetX + rightX * sep,
+            y: meetY + rightY * sep,
+            vx: craftVel.x - rightX * closeSpeed,
+            vy: craftVel.y - rightY * closeSpeed,
+            angle: 0.3,
+            omega: 1.4,
+            mass: 42,
+            radius: 0.95,
+            material: 'Conjunction Tank A',
+            color: '#ff9b6a',
+            body: null,
+            ejectedCreditGiven: false,
+            removed: false,
+          },
+          {
+            id: idB,
+            tier: 'medium',
+            shellId,
+            x: meetX - rightX * sep,
+            y: meetY - rightY * sep,
+            vx: craftVel.x + rightX * closeSpeed,
+            vy: craftVel.y + rightY * closeSpeed,
+            angle: 1.1,
+            omega: -1.2,
+            mass: 44,
+            radius: 0.95,
+            material: 'Conjunction Bus B',
+            color: '#ff9b6a',
+            body: null,
+            ejectedCreditGiven: false,
+            removed: false,
+          }
+        );
+
+        this.activeConjunction = {
+          id: `conj_${Date.now()}`,
+          shellId,
+          debrisIdA: idA,
+          debrisIdB: idB,
+          timeRemainingSec: countdown,
+          resolved: false,
+          prevented: false,
+        };
+        if (!this.lockedTargetId) this.lockedTargetId = idA;
+        sfx.playAlertBeep();
+        this.pushToast(
+          `⚠ CONJUNCTION ALERT (${shellId.toUpperCase()}): Two derelicts converging in ${countdown}s — deflect, drag-sail, or capture one (+$320)!`,
+          'warn'
+        );
+      }
+      return;
+    }
+
+    const conj = this.activeConjunction;
+    if (!conj || conj.resolved) return;
+
+    conj.timeRemainingSec = Math.max(0, conj.timeRemainingSec - dt);
+    const dA = this.debris.find((d) => !d.removed && d.id === conj.debrisIdA);
+    const dB = this.debris.find((d) => !d.removed && d.id === conj.debrisIdB);
+
+    // Prevented if either derelict was captured/clamped/removed/drag-sailed/ejected, OR deflected onto a diverging course!
+    let prevented = false;
+    if (!dA || !dB || dA.dragSailDeployed || dB.dragSailDeployed || dA.ejectedCreditGiven || dB.ejectedCreditGiven) {
+      prevented = true;
+    } else {
+      const rx = dB.x - dA.x;
+      const ry = dB.y - dA.y;
+      const distAB = Math.hypot(rx, ry);
+      const rvx = dB.vx - dA.vx;
+      const rvy = dB.vy - dA.vy;
+      // Closing rate < 0 means approaching; >= +1.5 means pushed apart / diverging cleanly!
+      const closing = (rx * rvx + ry * rvy) / Math.max(1, distAB);
+      if (closing > 1.5 && distAB > 12) {
+        prevented = true;
+      }
+    }
+
+    if (prevented) {
+      conj.resolved = true;
+      conj.prevented = true;
+      this.conjunctionsPrevented += 1;
+      this.liveBountyEarned += 320;
+      this.addRingCleanup(conj.shellId, 6.5);
+      sfx.playEjectPing();
+      this.pushToast(
+        `✓ CONJUNCTION PREVENTED in ${conj.shellId.toUpperCase()}! (+$320 bonus · Kessler cascade averted)`,
+        'good'
+      );
+      this.activeConjunction = null;
+      return;
+    }
+
+    // Countdown expired -> hypervelocity collision into a shrapnel cloud!
+    if (conj.timeRemainingSec <= 0 && dA && dB) {
+      conj.resolved = true;
+      conj.prevented = false;
+      this.fragmentDebris(dA, 5, 'conjunction collision');
+      dB.removed = true;
+      this.shakeIntensity = Math.min(10, this.shakeIntensity + 4);
+      this.pushToast(
+        `⚠ CONJUNCTION COLLISION in ${conj.shellId.toUpperCase()}! Derelicts shattered into new shrapnel!`,
+        'bad'
+      );
+      this.activeConjunction = null;
+    }
+  }
+
+  /**
+   * Outer orbital shells (SSO-X, MEO, GEO) are genuinely lethal to fragile starter rigs:
+   * - Unshielded starter cork/aluminum/pods suffer rapid hypervelocity micrometeoroid erosion
+   * - High-speed cross-orbit shrapnel bolts periodically streak into the flight path
+   * Upgrading to Whipple Shields, Reinforced Bulkheads, and Rotary PD counters these threats!
+   */
+  private updateOuterShellHazards(
+    dt: number,
+    alt: number,
+    craftPos: { x: number; y: number },
+    craftVel: { x: number; y: number }
+  ): void {
+    const cfg = this.scaleCfg;
+    if (!this.launched || alt < cfg.atmosphereHeight) {
+      this.currentHazardRating = 0;
+      return;
+    }
+
+    let activeShell = null;
+    for (const s of cfg.shells) {
+      if (alt >= s.minAlt - 20 && alt <= s.maxAlt + 20) {
+        activeShell = s;
+        break;
+      }
+    }
+    // Beyond outer rings stays extreme
+    if (!activeShell && alt > cfg.shells[2].minAlt) {
+      activeShell = cfg.shells[cfg.shells.length - 1];
+    }
+
+    const baseHazard = activeShell?.hazardRating ?? 0;
+    const cleanPct = activeShell ? this.stateRef.ringCleanup?.[activeShell.id] ?? 0 : 0;
+    // Cleaning up an outer ring visibly lowers its ambient shrapnel & cross-orbit hazard!
+    const hazard = baseHazard * Math.max(0.28, 1 - (cleanPct / 100) * 0.72);
+    this.currentHazardRating = hazard;
+    if (!activeShell || baseHazard < 0.65) return;
+
+    const hasWhipple = this.fixtures.some((f) => !f.meta.broken && f.meta.material === 'whipple');
+    const hasBulkhead = this.fixtures.some((f) => !f.meta.broken && f.meta.defId === 'bulkhead_2x1');
+    const hasRotaryPd = this.fixtures.some((f) => !f.meta.broken && f.meta.defId === 'pd_rotary');
+
+    if (this.warnedOuterShellId !== activeShell.id) {
+      this.warnedOuterShellId = activeShell.id;
+      if (!hasWhipple && !hasBulkhead) {
+        this.pushToast(
+          `⚠ ${activeShell.code} HAZARD (${activeShell.hazardLabel}): Unarmored starter hull taking hypervelocity shrapnel!`,
+          'bad'
+        );
+      } else {
+        this.pushToast(`Entered ${activeShell.code} — armor & point-defense absorbing cross-orbit flux.`, 'warn');
+      }
+    }
+
+    // 1. Ambient hypervelocity micrometeoroid pitting on unarmored/fragile fixtures
+    // Whipple armor + reinforced bulkheads mitigate 85%+ of ambient shrapnel wear!
+    const armorMitigation = hasWhipple && hasBulkhead ? 0.12 : hasWhipple ? 0.24 : hasBulkhead ? 0.42 : 1.0;
+    const erosionPool = hazard * 12.5 * armorMitigation * dt;
+    const exposed = this.fixtures.filter(
+      (f) => !f.meta.broken && f.meta.material !== 'whipple' && f.meta.defId !== 'bulkhead_2x1'
+    );
+    if (exposed.length > 0 && erosionPool > 0) {
+      // Fragile cork/aluminum panels & outer parts bear the brunt of unshielded hypervelocity pitting
+      const target = exposed[Math.floor(Math.random() * exposed.length)];
+      const fragMul =
+        target.meta.material === 'cork' || target.meta.material === 'aluminum'
+          ? 2.2
+          : target.meta.defId === 'pod_starter'
+            ? 1.15
+            : 1.0;
+      target.meta.hp -= erosionPool * fragMul;
+      if (Math.random() < hazard * dt * 6) {
+        const wLoc = this.craftBody.getWorldPoint(planck.Vec2(target.meta.cx, target.meta.cy));
+        this.sparks.push({
+          x: this.originX + wLoc.x,
+          y: this.originY + wLoc.y,
+          vx: craftVel.x + (Math.random() - 0.5) * 30,
+          vy: craftVel.y + (Math.random() - 0.5) * 30,
+          life: 0.25,
+          maxLife: 0.25,
+          color: '#ff6f7d',
+          size: 2.4,
+        });
+      }
+      if (target.meta.hp <= 0) {
+        this.severFixtureByUid(target.meta.uid, `${activeShell.code} hypervelocity shrapnel`);
+        if (this.finished) return;
+      }
+    }
+
+    // 2. Real physical cross-orbit hypervelocity bolts streaking into the path!
+    // Rotary PD (76m range) + Whipple armor counter them; starter rigs get shredded!
+    this.outerHazardBoltTimer -= dt;
+    if (this.outerHazardBoltTimer <= 0) {
+      const interval = Math.max(1.4, (3.8 - hazard * 1.15) * (hasRotaryPd ? 1.1 : 1.0));
+      this.outerHazardBoltTimer = interval * (0.75 + Math.random() * 0.5);
+
+      const spd = Math.hypot(craftVel.x, craftVel.y);
+      const fwdX = spd > 5 ? craftVel.x / spd : 1;
+      const fwdY = spd > 5 ? craftVel.y / spd : 0;
+      const rightX = -fwdY;
+      const rightY = fwdX;
+
+      const spawnDist = 66 + Math.random() * 14;
+      const sideOffset = (Math.random() - 0.5) * 22;
+      const sx = craftPos.x + fwdX * spawnDist + rightX * sideOffset;
+      const sy = craftPos.y + fwdY * spawnDist + rightY * sideOffset;
+
+      // Aim across the craft's path with slight scatter so some threaten direct hits and others graze wide scoops
+      const aimOff = (Math.random() - 0.5) * 5.2;
+      const tx = craftPos.x + rightX * aimOff;
+      const ty = craftPos.y + rightY * aimOff;
+      const dx = tx - sx;
+      const dy = ty - sy;
+      const dLen = Math.max(1, Math.hypot(dx, dy));
+      const closingSpeed = 52 + hazard * 24 + Math.random() * 16;
+
+      this.debris.push({
+        id: `haz_${Date.now()}_${Math.random()}`,
+        tier: 'small',
+        shellId: activeShell.id,
+        x: sx,
+        y: sy,
+        vx: craftVel.x + (dx / dLen) * closingSpeed,
+        vy: craftVel.y + (dy / dLen) * closingSpeed,
+        angle: Math.random() * Math.PI * 2,
+        omega: (Math.random() - 0.5) * 14,
+        mass: 2.2 + hazard * 1.8,
+        radius: 0.34,
+        material: `${activeShell.code} hypervelocity shard`,
+        color: '#ff5c6c',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      });
+    }
+  }
+
+  private updateMicroDustFlux(dt: number, alt: number, craftVel: { x: number; y: number }): void {
+    const cfg = this.scaleCfg;
+    if (!this.launched || alt < cfg.atmosphereHeight * 0.92) {
+      this.currentDustDensity = 0;
+      this.effectiveCaptureSpan = 0;
+      return;
+    }
+
+    // Determine ambient untracked <1cm particulate dust density at current orbital altitude
+    let density = 0.25; // faint background orbital dust between bands
+    let bountyMul = 1.0;
+    const bandFringe = Math.max(25, cfg.planetRadius * 0.015);
+    for (const s of cfg.shells) {
+      if (alt >= s.minAlt - bandFringe && alt <= s.maxAlt + bandFringe) {
+        const inside = alt >= s.minAlt && alt <= s.maxAlt;
+        const dVal = inside ? s.dustDensity : s.dustDensity * 0.55;
+        if (dVal > density) {
+          density = dVal;
+          bountyMul = s.bountyMultiplier;
+        }
+      }
+    }
+    this.currentDustDensity = density;
+
+    const speed = Math.hypot(craftVel.x, craftVel.y);
+    if (speed < 8) {
+      this.effectiveCaptureSpan = 0;
+      return;
+    }
+
+    // Transform craft velocity direction into craft-local coordinates to compute exact projected capture width
+    const craftAngle = this.craftBody.getAngle();
+    const cosA = Math.cos(-craftAngle);
+    const sinA = Math.sin(-craftAngle);
+    const vxNorm = craftVel.x / speed;
+    const vyNorm = craftVel.y / speed;
+    const flowLocalX = vxNorm * cosA - vyNorm * sinA;
+    const flowLocalY = vxNorm * sinA + vyNorm * cosA;
+
+    const candidates: { meta: CraftFixtureMeta; weight: number; materialMul: number }[] = [];
+    let totalSpan = 0;
+    let totalCap = 0;
+
+    for (const item of this.fixtures) {
+      const m = item.meta;
+      if (m.broken || !m.material) continue;
+      const matSpec = PANEL_MATERIALS[m.material];
+      if (!matSpec || matSpec.captureKind !== 'embed') continue;
+
+      totalCap += m.maxDust;
+      // Saturated fixture can't absorb additional micro-dust
+      if (m.dustCount >= m.maxDust) continue;
+
+      let projSpan = 0;
+      if (m.kind === 'panel' && m.a && m.b) {
+        const dx = m.b.x - m.a.x;
+        const dy = m.b.y - m.a.y;
+        // Cross product magnitude gives exact width perpendicular to orbital airflow!
+        projSpan = Math.abs(dx * flowLocalY - dy * flowLocalX);
+      } else {
+        // Rectangular capture pad (cork_bumper / aerogel_block) projected onto airflow normal
+        const c = Math.cos(m.rotation);
+        const s = Math.sin(m.rotation);
+        const wCross = Math.abs(m.w * (c * flowLocalY - s * flowLocalX));
+        const hCross = Math.abs(m.h * (-s * flowLocalY - c * flowLocalX));
+        projSpan = wCross + hCross * 0.55;
+      }
+
+      if (projSpan > 0.08) {
+        const materialMul = m.material === 'aerogel' ? 1.55 : 1.0;
+        totalSpan += projSpan;
+        candidates.push({ meta: m, weight: projSpan * materialMul, materialMul });
+      }
+    }
+
+    this.effectiveCaptureSpan = totalSpan;
+    this.maxDustCapacity = totalCap;
+    if (candidates.length === 0 || this.dustCaptured >= totalCap) return;
+
+    const rawWeightedSpan = candidates.reduce((acc, c) => acc + c.weight, 0);
+    // Wake/self-shielding diminishing return past 6m prevents infinite mega-wing farming exploits
+    const effectiveWeightedSpan =
+      rawWeightedSpan <= 6.0 ? rawWeightedSpan : 6.0 + Math.sqrt((rawWeightedSpan - 6.0) * 5.0);
+    const speedFactor = Math.min(1.5, speed / Math.max(20, this.targetOrbitalSpeed));
+    const grainsPerSec = density * effectiveWeightedSpan * speedFactor * 0.19;
+    this.dustAccumulator += grainsPerSec * dt;
+
+    const erodedUids: string[] = [];
+
+    while (this.dustAccumulator >= 1) {
+      this.dustAccumulator -= 1;
+      const available = candidates.filter((c) => !c.meta.broken && c.meta.hp > 0 && c.meta.dustCount < c.meta.maxDust);
+      if (available.length === 0) break;
+
+      const availWeight = available.reduce((acc, c) => acc + c.weight, 0);
+      let roll = Math.random() * availWeight;
+      let picked = available[0];
+      for (const c of available) {
+        roll -= c.weight;
+        if (roll <= 0) {
+          picked = c;
+          break;
+        }
+      }
+
+      const grainVal = 1.95 * bountyMul * (picked.meta.material === 'aerogel' ? 1.25 : 1.0);
+      this.dustCaptured += 1;
+      this.dustSalvageValue += grainVal;
+      this.cargoMass += 0.04;
+
+      picked.meta.dustCount += 1;
+      picked.meta.dustValue += grainVal;
+      picked.meta.storedCargoMass += 0.04;
+
+      // Real particulate abrasion wear on cork (aerogel wears much more slowly!)
+      const wearPerGrain = picked.meta.material === 'aerogel' ? 0.45 : 1.45;
+      picked.meta.hp -= wearPerGrain;
+      if (picked.meta.hp <= 0) {
+        erodedUids.push(picked.meta.uid);
+        continue;
+      }
+
+      // Pick a visual spot directly on that cork/aerogel fixture
+      let lx = picked.meta.cx;
+      let ly = picked.meta.cy;
+      if (picked.meta.kind === 'panel' && picked.meta.a && picked.meta.b) {
+        const t = 0.08 + Math.random() * 0.84;
+        const jitter = (Math.random() - 0.5) * (picked.meta.thickness ?? 0.22) * 0.65;
+        const dx = picked.meta.b.x - picked.meta.a.x;
+        const dy = picked.meta.b.y - picked.meta.a.y;
+        const len = Math.max(0.1, Math.hypot(dx, dy));
+        lx = picked.meta.a.x + dx * t + (-dy / len) * jitter;
+        ly = picked.meta.a.y + dy * t + (dx / len) * jitter;
+      } else {
+        const rx = (Math.random() - 0.5) * picked.meta.w * 0.84;
+        const ry = (Math.random() - 0.5) * picked.meta.h * 0.72;
+        const c = Math.cos(picked.meta.rotation);
+        const s = Math.sin(picked.meta.rotation);
+        lx = picked.meta.cx + rx * c - ry * s;
+        ly = picked.meta.cy + rx * s + ry * c;
+      }
+
+      if (this.embeddedSpecks.length < 150) {
+        this.embeddedSpecks.push({
+          fixtureUid: picked.meta.uid,
+          lx,
+          ly,
+          size: 0.055 + Math.random() * 0.035,
+          color: picked.meta.material === 'aerogel' ? '#7ee8ff' : '#ffd88a',
+          tier: 'micro',
+          mass: 0.04,
+          value: 0, // value tracked accurately per-fixture in meta.dustValue
+        });
+      }
+
+      // Subtle glint spark right on the cork pad
+      const wLoc = this.craftBody.getWorldPoint(planck.Vec2(lx, ly));
+      this.sparks.push({
+        x: this.originX + wLoc.x,
+        y: this.originY + wLoc.y,
+        vx: craftVel.x * 0.85 + (Math.random() - 0.5) * 8,
+        vy: craftVel.y * 0.85 + (Math.random() - 0.5) * 8,
+        life: 0.18,
+        maxLife: 0.18,
+        color: picked.meta.material === 'aerogel' ? '#6ce8ff' : '#f5b942',
+        size: 1.6,
+      });
+    }
+
+    for (const uid of erodedUids) {
+      this.severFixtureByUid(uid, 'cork abrasion wear');
+    }
+  }
+
+  private runAutoPointDefense(
+    mount: { x: number; y: number; range: number; cooldown: number },
+    craftPos: { x: number; y: number },
+    craftVel: { x: number; y: number }
+  ): void {
+    const mountLocal = this.craftBody.getWorldPoint(planck.Vec2(mount.x, mount.y));
+    const mountWX = this.originX + mountLocal.x;
+    const mountWY = this.originY + mountLocal.y;
+    const maxPdRange = mount.range;
+    const muzzleSpeed = 175 * Math.sqrt(this.propulsionScale.ispMul);
+
+    // Estimate craft bounding danger radius so wide scoops are also protected
+    let craftDangerR = 4.2;
+    for (const f of this.fixtures) {
+      if (f.meta.broken) continue;
+      const rExt = Math.hypot(f.meta.cx, f.meta.cy) + Math.max(f.meta.w, f.meta.h) * 0.5;
+      if (rExt > craftDangerR) craftDangerR = rExt;
+    }
+
+    let bestThreat: LiveDebris | null = null;
+    let bestTca = Infinity;
+
+    for (const d of this.debris) {
+      if (d.removed || !d.body) continue;
+      // Don't shoot debris we are actively pulling with the tractor beam!
+      if (this.tractorTarget && d.id === this.tractorTarget.id) continue;
+
+      const rx = d.x - craftPos.x;
+      const ry = d.y - craftPos.y;
+      const dist = Math.hypot(rx, ry);
+      if (dist < 2.2 || dist > maxPdRange) continue;
+
+      const rvx = d.vx - craftVel.x;
+      const rvy = d.vy - craftVel.y;
+      const relSpeedSq = rvx * rvx + rvy * rvy;
+      const relSpeed = Math.sqrt(relSpeedSq);
+      // Only engage genuinely fast / hazardous incoming objects (let slow friendly scrap reach cork/scoop!)
+      if (relSpeed < 16) continue;
+
+      const dot = rx * rvx + ry * rvy;
+      if (dot >= 0) continue; // moving away, not closing
+
+      const tCpa = -dot / relSpeedSq;
+      if (tCpa < 0.04 || tCpa > 2.4) continue;
+
+      const missX = rx + rvx * tCpa;
+      const missY = ry + rvy * tCpa;
+      const missDist = Math.hypot(missX, missY);
+      if (missDist > craftDangerR + d.radius + 3.0) continue;
+
+      if (tCpa < bestTca) {
+        bestTca = tCpa;
+        bestThreat = d;
+      }
+    }
+
+    if (!bestThreat) return;
+
+    this.pdTarget = bestThreat;
+    this.pdMountWorld = { x: mountWX, y: mountWY };
+
+    if (this.gunCooldown <= 0) {
+      // Ballistic linear lead prediction for intercept
+      const distMount = Math.hypot(bestThreat.x - mountWX, bestThreat.y - mountWY);
+      const tFlight = distMount / Math.max(40, muzzleSpeed);
+      const leadX = bestThreat.x + (bestThreat.vx - craftVel.x) * tFlight;
+      const leadY = bestThreat.y + (bestThreat.vy - craftVel.y) * tFlight;
+      this.fireKineticCannon(mount, leadX, leadY);
+    }
+  }
+
+  private fireKineticCannon(
+    mount: { x: number; y: number; cooldown?: number },
+    aimWorldX: number,
+    aimWorldY: number
+  ): void {
+    this.ammo -= 1;
+    this.gunCooldown = mount.cooldown ?? 0.16;
+    sfx.playCannon();
+
+    const mountLocal = this.craftBody.getWorldPoint(planck.Vec2(mount.x, mount.y));
+    const mountWorldX = this.originX + mountLocal.x;
+    const mountWorldY = this.originY + mountLocal.y;
+
+    let dx = aimWorldX - mountWorldX;
+    let dy = aimWorldY - mountWorldY;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.01) {
+      const a = this.craftBody.getAngle();
+      dx = -Math.sin(a);
+      dy = Math.cos(a);
+    } else {
+      dx /= len;
+      dy /= len;
+    }
+
+    const muzzleSpeed = 175 * Math.sqrt(this.propulsionScale.ispMul);
+    const pelletMass = 0.35;
+    const craftVel = this.craftBody.getLinearVelocity();
+
+    const bBody = this.world.createDynamicBody({
+      position: planck.Vec2(mountLocal.x + dx * 1.1, mountLocal.y + dy * 1.1),
+      linearVelocity: planck.Vec2(craftVel.x + dx * muzzleSpeed, craftVel.y + dy * muzzleSpeed),
+      bullet: true,
+      fixedRotation: true,
+    });
+    const fix = bBody.createFixture(planck.Circle(0.15), {
+      density: pelletMass / (Math.PI * 0.15 * 0.15),
+      restitution: 0.2,
+    });
+    const bulletObj: LiveBullet = {
+      id: this.nextBulletId++,
+      body: bBody,
+      ttl: 1.5,
+      mass: pelletMass,
+    };
+    fix.setUserData({ kind: 'bullet', bullet: bulletObj });
+    this.bullets.push(bulletObj);
+
+    // Real conservation of momentum: recoil impulse applied right at the gun mount!
+    const recoilJ = planck.Vec2(-dx * pelletMass * muzzleSpeed * 2.2, -dy * pelletMass * muzzleSpeed * 2.2);
+    this.craftBody.applyLinearImpulse(recoilJ, mountLocal, true);
+
+    // Muzzle flash sparks
+    for (let i = 0; i < 4; i++) {
+      this.sparks.push({
+        x: mountWorldX + dx * 1.0,
+        y: mountWorldY + dy * 1.0,
+        vx: craftVel.x + dx * (30 + Math.random() * 35) + (Math.random() - 0.5) * 14,
+        vy: craftVel.y + dy * (30 + Math.random() * 35) + (Math.random() - 0.5) * 14,
+        life: 0.16,
+        maxLife: 0.16,
+        color: '#ffdf7a',
+        size: 2.0,
+      });
+    }
+  }
+
+  private updateDebrisBubbleAndGravity(dt: number, craftPos: { x: number; y: number }): void {
+    const promoteDist = 140;
+    const demoteDist = 195;
+    const burnAlt = this.scaleCfg.atmosphereHeight * 0.55;
+    const R = this.scaleCfg.planetRadius;
+
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const d = this.debris[i];
+      if (d.removed) {
+        if (d.body) {
+          this.world.destroyBody(d.body);
+          d.body = null;
+        }
+        this.debris.splice(i, 1);
+        continue;
+      }
+
+      if (d.body) {
+        const bp = d.body.getPosition();
+        const bv = d.body.getLinearVelocity();
+        d.x = this.originX + bp.x;
+        d.y = this.originY + bp.y;
+        d.vx = bv.x;
+        d.vy = bv.y;
+        d.angle = d.body.getAngle();
+        d.omega = d.body.getAngularVelocity();
+      }
+
+      const r = Math.hypot(d.x, d.y);
+      const alt = r - R;
+
+      // Burn up in lower atmosphere (forced re-entry)!
+      if (alt < burnAlt) {
+        const distCraft = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+        // If NOT riding safely inside/right next to the player's craft, it burns up as de-orbited!
+        if (distCraft > 9) {
+          if (!d.ejectedCreditGiven) {
+            this.creditDeorbitedDebris(d, 'deorbited');
+            if (d.catalog) {
+              this.pushToast(
+                `${d.catalog.catalogId} (${d.catalog.name}) burned up on re-entry! Discovery logged + bounty paid.`,
+                'good'
+              );
+            }
+          }
+          d.removed = true;
+          continue;
+        }
+      }
+
+      // Forced orbital exit (boosted above escape velocity or flung past outer graveyard)!
+      const outerBoundaryAlt = this.scaleCfg.shells[this.scaleCfg.shells.length - 1].maxAlt;
+      if (!d.ejectedCreditGiven && this.isEscapeTrajectory(d.x, d.y, d.vx, d.vy)) {
+        const radialVel = (d.x * d.vx + d.y * d.vy) / Math.max(1, r);
+        if (radialVel > 4 || alt > outerBoundaryAlt * 1.15) {
+          this.creditDeorbitedDebris(d, 'exited');
+          sfx.playEjectPing();
+          if (d.catalog) {
+            this.pushToast(
+              `${d.catalog.catalogId} (${d.catalog.name}) forced out of orbit! Bounty paid + Discovery logged.`,
+              'good'
+            );
+          }
+        }
+      }
+      if (alt > outerBoundaryAlt * 1.85 && this.isEscapeTrajectory(d.x, d.y, d.vx, d.vy)) {
+        d.removed = true;
+        continue;
+      }
+
+      const ux = d.x / Math.max(1, r);
+      const uy = d.y / Math.max(1, r);
+      const g = this.mu / (r * r);
+      const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+
+      if (!d.body && dist < promoteDist) {
+        // Promote into active Box2D rigid body!
+        const loc = this.toLocal(d.x, d.y);
+        const body = this.world.createDynamicBody({
+          position: planck.Vec2(loc.x, loc.y),
+          angle: d.angle,
+          linearVelocity: planck.Vec2(d.vx, d.vy),
+          angularVelocity: d.omega,
+          bullet: d.tier === 'micro' || d.tier === 'small',
+          linearDamping: 0,
+          angularDamping: 0.05,
+        });
+        const area = Math.max(0.06, Math.PI * d.radius * d.radius);
+        const shape =
+          d.tier === 'catalog' || d.tier === 'medium'
+            ? planck.Box(d.radius * 0.9, d.radius * 0.72)
+            : planck.Circle(d.radius);
+        const fix = body.createFixture(shape, {
+          density: d.mass / area,
+          friction: 0.55,
+          restitution: 0.25,
+        });
+        fix.setUserData({ kind: 'debris', debris: d });
+        d.body = body;
+      } else if (d.body && dist > demoteDist) {
+        // Demote back to lightweight float64 orbital body
+        this.world.destroyBody(d.body);
+        d.body = null;
+      }
+
+      if (d.body) {
+        const bm = d.body.getMass();
+        d.body.applyForceToCenter(planck.Vec2(-ux * g * bm, -uy * g * bm), true);
+        // Deployed Drag-Sail applies continuous retrograde braking!
+        if (d.dragSailDeployed) {
+          const spd = Math.hypot(d.vx, d.vy);
+          if (spd > 5) {
+            const brakeF = bm * 4.5;
+            d.body.applyForceToCenter(planck.Vec2(-(d.vx / spd) * brakeF, -(d.vy / spd) * brakeF), true);
+          }
+        }
+      } else {
+        // Lightweight symplectic Euler in float64
+        d.vx -= ux * g * dt;
+        d.vy -= uy * g * dt;
+        if (d.dragSailDeployed) {
+          const spd = Math.hypot(d.vx, d.vy);
+          if (spd > 5) {
+            d.vx -= (d.vx / spd) * 4.5 * dt;
+            d.vy -= (d.vy / spd) * 4.5 * dt;
+          }
+        }
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.angle += d.omega * dt;
+      }
+    }
+  }
+
+  private updateMagClamps(): void {
+    // Collect open docking slots across all intact Mag-Lock Clamps / Dual Mag-Dock Racks
+    const openSlots: {
+      fixtureUid: string;
+      slotIndex: number;
+      lx: number;
+      ly: number;
+      wx: number;
+      wy: number;
+      reach: number;
+      rot: number;
+    }[] = [];
+
+    for (const f of this.fixtures) {
+      if (f.meta.broken || f.meta.kind !== 'part' || !f.meta.defId) continue;
+      const cap = PARTS[f.meta.defId]?.magClampCapacity ?? 0;
+      if (cap <= 0) continue;
+
+      const occupied = new Set(
+        this.clampedObjects.filter((c) => c.fixtureUid === f.meta.uid).map((c) => c.slotIndex)
+      );
+      for (let slot = 0; slot < cap; slot++) {
+        if (occupied.has(slot)) continue;
+        // Compute local docking pocket offset right above the clamp jaws
+        const localOffsetX = cap === 2 ? (slot === 0 ? -0.68 : 0.68) : 0;
+        const localOffsetY = f.meta.h * 0.5 + 0.72;
+        const c = Math.cos(f.meta.rotation);
+        const s = Math.sin(f.meta.rotation);
+        const lx = f.meta.cx + localOffsetX * c - localOffsetY * s;
+        const ly = f.meta.cy + localOffsetX * s + localOffsetY * c;
+        const wLocal = this.craftBody.getWorldPoint(planck.Vec2(lx, ly));
+        openSlots.push({
+          fixtureUid: f.meta.uid,
+          slotIndex: slot,
+          lx,
+          ly,
+          wx: this.originX + wLocal.x,
+          wy: this.originY + wLocal.y,
+          reach: Math.max(1.5, f.meta.w * 0.55),
+          rot: f.meta.rotation,
+        });
+      }
+    }
+
+    if (openSlots.length === 0) return;
+
+    for (const slot of openSlots) {
+      for (const d of this.debris) {
+        if (d.removed || d.dragSailDeployed) continue;
+        if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
+
+        const dist = Math.hypot(d.x - slot.wx, d.y - slot.wy);
+        if (dist > slot.reach + d.radius + 0.85) continue;
+
+        const wLocalSlot = this.craftBody.getWorldPoint(planck.Vec2(slot.lx, slot.ly));
+        const vSlot = this.craftBody.getLinearVelocityFromWorldPoint(wLocalSlot);
+        const relVx = d.vx - vSlot.x;
+        const relVy = d.vy - vSlot.y;
+        const relSpeed = Math.hypot(relVx, relVy);
+        if (relSpeed > 30) continue; // too fast to safely clamp!
+
+        // CLUNK — AFFIX OBJECT DIRECTLY TO MAG-LOCK CLAMP!
+        d.removed = true;
+        if (this.tractorTarget && this.tractorTarget.id === d.id) {
+          this.tractorTarget = null;
+        }
+
+        // Apply real capture momentum + torque impulse
+        this.craftBody.applyLinearImpulse(
+          planck.Vec2(d.mass * relVx * 0.85, d.mass * relVy * 0.85),
+          wLocalSlot,
+          true
+        );
+
+        const rColl = Math.max(0.4, d.radius * 0.72);
+        const area = Math.PI * rColl * rColl;
+        const attachedFix = this.craftBody.createFixture(
+          planck.Circle(planck.Vec2(slot.lx, slot.ly), rColl),
+          {
+            density: d.mass / area,
+            friction: 0.5,
+            restitution: 0.2,
+          }
+        );
+        attachedFix.setUserData({ kind: 'clamped', sourceId: d.id });
+
+        this.clampedObjects.push({
+          id: `clamp_${d.id}_${Date.now()}`,
+          fixtureUid: slot.fixtureUid,
+          slotIndex: slot.slotIndex,
+          lx: slot.lx,
+          ly: slot.ly,
+          localAngle: d.angle - this.craftBody.getAngle(),
+          radius: d.radius,
+          mass: d.mass,
+          tier: d.tier,
+          material: d.material,
+          color: d.color,
+          catalog: d.catalog,
+          sourceDebrisId: d.id,
+          attachedFixture: attachedFix,
+        });
+
+        this.cargoMass += d.mass;
+        this.syncCraftMass();
+        sfx.playMagLatch();
+        this.spawnSparkBurst(slot.wx, slot.wy, '#38d9f5', 14);
+        this.pushToast(
+          `MAG-LOCKED: ${d.catalog?.catalogId ?? d.material} (+${Math.round(d.mass)} kg) affixed! Press [J] to release.`,
+          'rare'
+        );
+        break; // slot filled
+      }
+    }
+  }
+
+  private releaseSingleClampedObject(obj: ClampedObject, kickSpeed: number): LiveDebris | null {
+    const idx = this.clampedObjects.findIndex((c) => c.id === obj.id);
+    if (idx === -1) return null;
+    this.clampedObjects.splice(idx, 1);
+
+    this.craftBody.destroyFixture(obj.attachedFixture);
+    this.cargoMass = Math.max(0, this.cargoMass - obj.mass);
+
+    const wLocal = this.craftBody.getWorldPoint(planck.Vec2(obj.lx, obj.ly));
+    const wVel = this.craftBody.getLinearVelocityFromWorldPoint(wLocal);
+    const outAngle = Math.atan2(obj.ly, obj.lx) + this.craftBody.getAngle();
+    const wx = this.originX + wLocal.x;
+    const wy = this.originY + wLocal.y;
+
+    const spawned: LiveDebris = {
+      id: obj.sourceDebrisId,
+      tier: obj.tier,
+      shellId: this.flightPlan.targetShellId,
+      x: wx + Math.cos(outAngle) * 1.1,
+      y: wy + Math.sin(outAngle) * 1.1,
+      vx: wVel.x + Math.cos(outAngle) * kickSpeed,
+      vy: wVel.y + Math.sin(outAngle) * kickSpeed,
+      angle: this.craftBody.getAngle() + obj.localAngle,
+      omega: this.craftBody.getAngularVelocity() + (Math.random() - 0.5) * 1.8,
+      mass: obj.mass,
+      radius: obj.radius,
+      material: obj.material,
+      color: obj.color,
+      catalog: obj.catalog,
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    this.debris.push(spawned);
+    return spawned;
+  }
+
+  private processPendingCollisions(): void {
+    // 1. Cork / Aerogel Embedding
+    for (const emb of this.pendingEmbeds) {
+      if (emb.debris.removed || emb.fixtureMeta.broken) continue;
+      if (emb.fixtureMeta.embedCount >= emb.fixtureMeta.maxEmbed) continue;
+
+      emb.debris.removed = true;
+      emb.fixtureMeta.embedCount += 1;
+      // Noticeable cork wear per discrete micro/small impact
+      const impactWear =
+        emb.fixtureMeta.material === 'aerogel'
+          ? emb.debris.tier === 'small' ? 5 : 1.5
+          : emb.debris.tier === 'small' ? 16 : 5;
+      emb.fixtureMeta.hp -= impactWear;
+
+      // Apply exact inelastic momentum & torque impulse at impact point
+      const worldLocalPt = this.craftBody.getWorldPoint(planck.Vec2(emb.hitLocalX, emb.hitLocalY));
+      const jScale = Math.min(1, 0.85);
+      this.craftBody.applyLinearImpulse(
+        planck.Vec2(emb.debris.mass * emb.relVx * jScale, emb.debris.mass * emb.relVy * jScale),
+        worldLocalPt,
+        true
+      );
+
+      this.cargoMass += emb.debris.mass;
+      emb.fixtureMeta.storedCargoMass += emb.debris.mass;
+      if (emb.debris.tier === 'micro') {
+        this.microCaptured += 1;
+        emb.fixtureMeta.microCount += 1;
+      } else {
+        this.smallCaptured += 1;
+        emb.fixtureMeta.smallCount += 1;
+      }
+
+      this.embeddedSpecks.push({
+        fixtureUid: emb.fixtureMeta.uid,
+        lx: emb.hitLocalX,
+        ly: emb.hitLocalY,
+        size: emb.debris.tier === 'small' ? 0.14 : 0.08,
+        color: emb.debris.color,
+        tier: emb.debris.tier === 'small' ? 'small' : 'micro',
+        mass: emb.debris.mass,
+        value: emb.debris.tier === 'small' ? 36 : 14,
+      });
+
+      if (emb.fixtureMeta.hp <= 0) {
+        this.severFixtureByUid(emb.fixtureMeta.uid, 'cork saturation wear');
+      }
+
+      sfx.playCorkEmbed();
+      this.sparks.push({
+        x: this.originX + worldLocalPt.x,
+        y: this.originY + worldLocalPt.y,
+        vx: this.craftBody.getLinearVelocity().x + (Math.random() - 0.5) * 8,
+        vy: this.craftBody.getLinearVelocity().y + (Math.random() - 0.5) * 8,
+        life: 0.28,
+        maxLife: 0.28,
+        color: '#e3a857',
+        size: 2.5,
+      });
+    }
+    this.pendingEmbeds = [];
+
+    // 2. Kinetic Cannon Hits (Mass-Ratio Impulse Physics!)
+    for (const hit of this.pendingBulletHits) {
+      const d = hit.debris;
+      if (d.removed) continue;
+
+      if (d.tier === 'micro') {
+        d.removed = true;
+        this.debrisVaporized += 1;
+        this.liveBountyEarned += 15;
+        sfx.playEjectPing();
+        this.spawnSparkBurst(hit.hitWorldX, hit.hitWorldY, '#3ce396', 7);
+        continue;
+      }
+
+      // Compute real momentum transfer Δv = (m_pellet * v_rel * transferFactor) / m_debris
+      const impulseX = hit.bullet.mass * hit.relVx * 2.4;
+      const impulseY = hit.bullet.mass * hit.relVy * 2.4;
+
+      if (d.body) {
+        d.body.applyLinearImpulse(planck.Vec2(impulseX, impulseY), d.body.getWorldCenter(), true);
+        const nv = d.body.getLinearVelocity();
+        d.vx = nv.x;
+        d.vy = nv.y;
+      } else {
+        d.vx += impulseX / d.mass;
+        d.vy += impulseY / d.mass;
+      }
+
+      if (d.tier === 'catalog' || d.tier === 'player') {
+        // Large object — realistic tiny velocity bump, sparks off hull!
+        sfx.playMetalClank(false);
+        this.spawnSparkBurst(hit.hitWorldX, hit.hitWorldY, '#ff9b6a', 6);
+        this.pushToast(
+          `${d.catalog?.catalogId ?? 'Derelict'} too massive (${d.mass} kg) for kinetic gun — scoop or bump it!`,
+          'warn'
+        );
+      } else {
+        // Small / medium object: check if new perigee drops into atmospheric re-entry OR reaches orbital exit!
+        const perigeeAlt = this.computePerigeeAltitude(d.x, d.y, d.vx, d.vy);
+        if (perigeeAlt < this.scaleCfg.atmosphereHeight * 0.78 && !d.ejectedCreditGiven) {
+          this.creditDeorbitedDebris(d, 'deorbited');
+          sfx.playEjectPing();
+          this.spawnSparkBurst(hit.hitWorldX, hit.hitWorldY, '#3ce396', 9);
+          this.pushToast(`Ejected ${d.material} into re-entry orbit! (+$${d.tier === 'medium' ? 65 : 35})`, 'good');
+        } else if (this.isEscapeTrajectory(d.x, d.y, d.vx, d.vy) && !d.ejectedCreditGiven) {
+          this.creditDeorbitedDebris(d, 'exited');
+          sfx.playEjectPing();
+          this.spawnSparkBurst(hit.hitWorldX, hit.hitWorldY, '#38d9f5', 9);
+          this.pushToast(`Boosted ${d.material} out of orbit (escape)! (+$${d.tier === 'medium' ? 65 : 35})`, 'good');
+        } else {
+          sfx.playMetalClank(false);
+          this.spawnSparkBurst(hit.hitWorldX, hit.hitWorldY, '#f5b942', 5);
+        }
+      }
+    }
+    this.pendingBulletHits = [];
+
+    // 3. Structural Impact Damage & Part/Panel Fracture
+    for (const dmg of this.pendingDamages) {
+      if (dmg.meta.broken) continue;
+      dmg.meta.hp -= dmg.damage;
+      sfx.playMetalClank(dmg.damage > 28);
+      this.spawnSparkBurst(dmg.hitWorldX, dmg.hitWorldY, '#ff5c6c', 8);
+
+      // High-energy collision with a heavy object can also fragment it!
+      if (dmg.relSpeed > 42 && (dmg.debris.tier === 'catalog' || dmg.debris.tier === 'player')) {
+        this.fragmentDebris(dmg.debris, 5, 'high-speed impact');
+      }
+
+      if (dmg.meta.hp <= 0) {
+        this.severFixtureByUid(dmg.meta.uid, 'impact fracture');
+        if (this.finished) return;
+      } else if (dmg.damage >= 26) {
+        this.shakeIntensity = Math.min(12, this.shakeIntensity + Math.min(7, dmg.damage * 0.08));
+        const hitLocal = this.craftBody.getLocalPoint(
+          planck.Vec2(dmg.hitWorldX - this.originX, dmg.hitWorldY - this.originY)
+        );
+        this.triggerImpactSlowMo(
+          hitLocal.x,
+          hitLocal.y,
+          `IMPACT · -${Math.round(dmg.damage)} HP (${Math.round(dmg.relSpeed)} m/s)`,
+          'hit'
+        );
+      }
+    }
+    this.pendingDamages = [];
+
+    // 4. Collisions with Concurrent Autonomous Fleet Ships (mutual hull damage & wreckage!)
+    for (const col of this.pendingAutoCollisions) {
+      const ac = col.autoCraft;
+      if (ac.destroyed) continue;
+
+      if (col.fromBullet) {
+        ac.hp -= 18;
+        ac.damagedByPlayer = true;
+        sfx.playMetalClank(false);
+        this.spawnSparkBurst(col.hitWorldX, col.hitWorldY, '#ff9b6a', 9);
+        if (ac.hp <= 0) {
+          this.autoDroneCollisions += 1;
+          this.destroyAutoCraftIntoWreckage(ac, 'friendly fire');
+        } else {
+          if (ac.hp < ac.maxHp * 0.65 && ac.phase !== 'damaged') {
+            ac.phase = 'damaged';
+          }
+          this.pushToast(`⚠ FRIENDLY FIRE! Struck ${ac.callsign} (${Math.round(ac.hp)}/${ac.maxHp} HP left)!`, 'bad');
+        }
+        continue;
+      }
+
+      if (ac.collisionCooldown > 0) continue;
+      ac.collisionCooldown = 0.65;
+      this.autoDroneCollisions += 1;
+      ac.damagedByPlayer = true;
+
+      const playerDmg = Math.min(210, 28 + col.relSpeed * 4.4);
+      const autoDmg = Math.min(ac.maxHp, 36 + col.relSpeed * 5.2);
+
+      sfx.playMetalClank(true);
+      this.spawnSparkBurst(col.hitWorldX, col.hitWorldY, '#ff5c6c', 16);
+
+      // Damage autonomous craft (loss of control or full breakup!)
+      ac.hp -= autoDmg;
+      if (ac.hp <= 0) {
+        this.destroyAutoCraftIntoWreckage(ac, 'mid-air collision');
+      } else {
+        ac.phase = 'damaged';
+        ac.throttle = 0;
+        const spinKick = (Math.random() > 0.5 ? 1 : -1) * (2.6 + Math.min(4, col.relSpeed * 0.12));
+        if (ac.body) {
+          ac.body.setAngularVelocity(ac.body.getAngularVelocity() + spinKick);
+        } else {
+          ac.omega += spinKick;
+        }
+        this.pushToast(
+          `⚠ FLEET COLLISION! Struck ${ac.callsign} (${Math.round(col.relSpeed)} m/s) — mutual hull damage!`,
+          'bad'
+        );
+      }
+
+      // Apply reciprocal structural damage to the struck player craft fixture
+      if (col.craftMeta && !col.craftMeta.broken) {
+        col.craftMeta.hp -= playerDmg;
+        if (col.craftMeta.hp <= 0) {
+          this.severFixtureByUid(col.craftMeta.uid, `collision with ${ac.callsign}`);
+          if (this.finished) break;
+        } else {
+          const hitLocal = this.craftBody.getLocalPoint(
+            planck.Vec2(col.hitWorldX - this.originX, col.hitWorldY - this.originY)
+          );
+          this.triggerImpactSlowMo(
+            hitLocal.x,
+            hitLocal.y,
+            `FLEET IMPACT · ${ac.callsign} (-${Math.round(playerDmg)} HP)`,
+            'hit'
+          );
+        }
+      }
+    }
+    this.pendingAutoCollisions = [];
+  }
+
+  private triggerImpactSlowMo(
+    localX: number,
+    localY: number,
+    label: string,
+    severity: 'hit' | 'shear' | 'heat'
+  ): void {
+    if (!this.scaleCfg.impactSlowMoEnabled) return;
+    if (severity === 'hit' && this.impactCooldownRealSec > 0) return;
+    if (severity === 'shear' && this.impactCooldownRealSec > 3.2) return;
+    if (severity === 'heat' && this.impactCooldownRealSec > 1.5) return;
+
+    const dur = severity === 'shear' ? 1.65 : severity === 'heat' ? 1.4 : 1.15;
+    const baseScale = severity === 'heat' ? 0.24 : 0.14;
+    this.impactFocus = {
+      localX,
+      localY,
+      label,
+      severity,
+      remainingRealSec: dur,
+      durationRealSec: dur,
+      timeScale: baseScale,
+    };
+    this.impactCooldownRealSec = severity === 'shear' ? 4.8 : severity === 'heat' ? 6.0 : 4.2;
+  }
+
+  /**
+   * Detaches one fixture from the craft, strips & scatters any particles/dust captured on it,
+   * and spawns a real tumbling wreckage piece at its exact world velocity.
+   */
+  private detachSingleFixture(
+    item: { fixture: planck.Fixture; meta: CraftFixtureMeta },
+    spawnWreckage: boolean
+  ): number {
+    const m = item.meta;
+    if (m.broken) return 0;
+    m.broken = true;
+    m.hp = 0;
+    this.craftBody.destroyFixture(item.fixture);
+
+    const wCenterLocal = this.craftBody.getWorldPoint(planck.Vec2(m.cx, m.cy));
+    const wVel = this.craftBody.getLinearVelocityFromWorldPoint(wCenterLocal);
+    const wX = this.originX + wCenterLocal.x;
+    const wY = this.originY + wCenterLocal.y;
+
+    // Remove all embedded specks attached to this destroyed/severed part and scatter them!
+    let lostParticles = m.dustCount + m.microCount + m.smallCount;
+    for (let i = this.embeddedSpecks.length - 1; i >= 0; i--) {
+      const sp = this.embeddedSpecks[i];
+      if (sp.fixtureUid === m.uid) {
+        const spWorldLocal = this.craftBody.getWorldPoint(planck.Vec2(sp.lx, sp.ly));
+        this.sparks.push({
+          x: this.originX + spWorldLocal.x,
+          y: this.originY + spWorldLocal.y,
+          vx: wVel.x + (Math.random() - 0.5) * 18,
+          vy: wVel.y + (Math.random() - 0.5) * 18,
+          life: 0.65,
+          maxLife: 0.65,
+          color: sp.color,
+          size: 2.2,
+        });
+        this.embeddedSpecks.splice(i, 1);
+      }
+    }
+
+    // Release any Mag-Locked catalog/medium objects affixed to this destroyed/severed clamp!
+    const attachedClamped = this.clampedObjects.filter((c) => c.fixtureUid === m.uid);
+    for (const cObj of attachedClamped) {
+      this.releaseSingleClampedObject(cObj, 4.0);
+      lostParticles += 1;
+    }
+
+    // Deduct lost cargo stored on this broken/severed part
+    this.dustCaptured = Math.max(0, this.dustCaptured - m.dustCount);
+    this.dustSalvageValue = Math.max(0, this.dustSalvageValue - m.dustValue);
+    this.microCaptured = Math.max(0, this.microCaptured - m.microCount);
+    this.smallCaptured = Math.max(0, this.smallCaptured - m.smallCount);
+    this.cargoMass = Math.max(0, this.cargoMass - m.storedCargoMass);
+    this.baseDryMass = Math.max(40, this.baseDryMass - m.dryMass);
+
+    m.dustCount = 0;
+    m.dustValue = 0;
+    m.microCount = 0;
+    m.smallCount = 0;
+    m.storedCargoMass = 0;
+    this.refreshPartSeams();
+
+    if (spawnWreckage) {
+      const kickAngle = Math.atan2(m.cy, m.cx) + this.craftBody.getAngle();
+      const kick = 3.5 + Math.random() * 5.5;
+      this.debris.push({
+        id: `wreck_${m.uid}_${Date.now()}_${Math.random()}`,
+        tier: m.kind === 'truss' ? 'small' : 'medium',
+        shellId: this.flightPlan.targetShellId,
+        x: wX,
+        y: wY,
+        vx: wVel.x + Math.cos(kickAngle) * kick,
+        vy: wVel.y + Math.sin(kickAngle) * kick,
+        angle: this.craftBody.getAngle() + m.rotation,
+        omega: this.craftBody.getAngularVelocity() + (Math.random() - 0.5) * 4.5,
+        mass: Math.max(4, m.dryMass),
+        radius: Math.max(0.32, Math.min(1.1, Math.max(m.w, m.h) * 0.38)),
+        material: `sheared ${m.material ?? m.kind}`,
+        color: '#ff6f7d',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      });
+    }
+
+    return lostParticles;
+  }
+
+  /**
+   * BFS connectivity check from intact Command Pod(s):
+   * any intact fixture no longer structurally reachable shears off along with its captured particles.
+   */
+  private pruneDisconnectedFixtures(_reason: string): number {
+    const intact = this.fixtures.filter((f) => !f.meta.broken);
+    if (intact.length === 0) return 0;
+
+    const nodes: StructuralNode[] = intact.map((f) => ({
+      uid: f.meta.uid,
+      isRoot: Boolean(f.meta.kind === 'part' && f.meta.defId && PARTS[f.meta.defId]?.category === 'pod'),
+      kind: f.meta.kind,
+      cx: f.meta.cx,
+      cy: f.meta.cy,
+      w: f.meta.w,
+      h: f.meta.h,
+      rotation: f.meta.rotation,
+      a: f.meta.a,
+      b: f.meta.b,
+    }));
+
+    // If no pod remains, everything is disconnected
+    const hasRoot = nodes.some((n) => n.isRoot);
+    if (!hasRoot) return 0;
+
+    const connected = findStructurallyConnectedUids(nodes);
+    let disconnectedCount = 0;
+    for (const item of intact) {
+      if (!connected.has(item.meta.uid)) {
+        this.detachSingleFixture(item, true);
+        disconnectedCount += 1;
+      }
+    }
+    return disconnectedCount;
+  }
+
+  /**
+   * Publicly callable structural break handler (used by impacts, cork erosion, and unit tests).
+   * Severs the broken segment AND recursively detaches all segments disconnected from the Command Pod.
+   */
+  public severFixtureByUid(uid: string, reason = 'structural shear'): number {
+    const target = this.fixtures.find((f) => f.meta.uid === uid && !f.meta.broken);
+    if (!target) return 0;
+
+    const wasPod = Boolean(
+      target.meta.kind === 'part' && target.meta.defId && PARTS[target.meta.defId]?.category === 'pod'
+    );
+    const lostFromTarget = this.detachSingleFixture(target, true);
+
+    if (wasPod) {
+      this.craftDestroyed = true;
+      sfx.playTouchdown(false);
+      this.finishMission('crashed', null, this.currentSpeed);
+      return 1;
+    }
+
+    const disconnected = this.pruneDisconnectedFixtures(reason);
+    this.refreshPartSeams();
+    this.syncCraftMass();
+
+    const totalSevered = 1 + disconnected;
+    if (target.meta.material === 'cork' || reason.toLowerCase().includes('cork')) {
+      this.corkWornAway = true;
+    }
+    this.shakeIntensity = Math.min(14, this.shakeIntensity + 6.5);
+    this.triggerImpactSlowMo(
+      target.meta.cx,
+      target.meta.cy,
+      totalSevered > 1
+        ? `STRUCTURAL SHEAR · ${totalSevered} SEGMENTS`
+        : `PART SHEARED · ${reason.toUpperCase()}`,
+      'shear'
+    );
+    if (disconnected > 0) {
+      this.pushToast(
+        `Structural shear (${reason}): ${totalSevered} segments disconnected${lostFromTarget > 0 ? ' (captured cargo lost!)' : ''}!`,
+        'bad'
+      );
+    } else {
+      this.pushToast(
+        `Segment sheared off (${reason})${lostFromTarget > 0 ? ` — ${lostFromTarget} captured particles lost!` : '.'}`,
+        'bad'
+      );
+    }
+    return totalSevered;
+  }
+
+  private creditDeorbitedDebris(d: LiveDebris, mode: 'deorbited' | 'exited' = 'deorbited'): void {
+    d.ejectedCreditGiven = true;
+    const shell = this.scaleCfg.shells.find((s) => s.id === d.shellId);
+    const mult = shell?.bountyMultiplier ?? 1;
+    if (d.catalog) {
+      if (mode === 'exited') {
+        this.catalogExited.push(d.catalog);
+      } else {
+        this.catalogDeorbited.push(d.catalog);
+      }
+      this.liveBountyEarned += Math.round(d.catalog.bountyValue * mult);
+      this.debrisEjected += 1;
+      this.addRingCleanup(d.shellId, 4.5);
+      if (d.tier === 'player') {
+        this.removedDebrisIds.add(d.id);
+      }
+    } else {
+      this.debrisEjected += 1;
+      const base = d.tier === 'medium' ? 65 : d.tier === 'small' ? 35 : 14;
+      this.liveBountyEarned += Math.round(base * mult);
+      this.addRingCleanup(d.shellId, d.tier === 'medium' ? 2.4 : d.tier === 'small' ? 1.1 : 0.45);
+    }
+  }
+
+  private isEscapeTrajectory(x: number, y: number, vx: number, vy: number): boolean {
+    const r = Math.max(1, Math.hypot(x, y));
+    const v2 = vx * vx + vy * vy;
+    return 0.5 * v2 - this.mu / r >= 0;
+  }
+
+  private computePerigeeAltitude(x: number, y: number, vx: number, vy: number): number {
+    const r = Math.hypot(x, y);
+    const v2 = vx * vx + vy * vy;
+    const energy = 0.5 * v2 - this.mu / r;
+    if (energy >= 0) return Infinity;
+    const h = Math.abs(x * vy - y * vx);
+    const a = -this.mu / (2 * energy);
+    const eSq = Math.max(0, 1 + (2 * energy * h * h) / (this.mu * this.mu));
+    const e = Math.sqrt(eSq);
+    const rPerigee = a * (1 - e);
+    return rPerigee - this.scaleCfg.planetRadius;
+  }
+
+  private fragmentDebris(target: LiveDebris, shards: number, reason: string): void {
+    if (target.removed) return;
+    target.removed = true;
+    this.kesslerEvents += 1;
+    if (target.tier === 'player') {
+      this.removedDebrisIds.add(target.id);
+    }
+    this.pushToast(
+      `KESSLER EVENT: ${target.catalog?.catalogId ?? target.material} fragmented (${reason}) into ${shards} shards!`,
+      'bad'
+    );
+    for (let i = 0; i < shards; i++) {
+      const ang = (i / shards) * Math.PI * 2 + Math.random() * 0.5;
+      const kick = 8 + Math.random() * 18;
+      this.debris.push({
+        id: `kess_${Date.now()}_${i}_${Math.random()}`,
+        tier: 'small',
+        shellId: target.shellId,
+        x: target.x + Math.cos(ang) * 2.2,
+        y: target.y + Math.sin(ang) * 2.2,
+        vx: target.vx + Math.cos(ang) * kick,
+        vy: target.vy + Math.sin(ang) * kick,
+        angle: Math.random() * Math.PI * 2,
+        omega: (Math.random() - 0.5) * 8,
+        mass: Math.max(1.2, Math.min(8, target.mass / (shards * 2))),
+        radius: 0.34,
+        material: 'Kessler shrapnel',
+        color: '#ff5c6c',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      });
+    }
+  }
+
+  private checkKesslerFragmentation(): void {
+    // Check stranded player wrecks for strikes against nearby fast debris
+    const players = this.debris.filter((d) => !d.removed && d.tier === 'player');
+    for (const pw of players) {
+      for (const other of this.debris) {
+        if (other === pw || other.removed) continue;
+        const dist = Math.hypot(other.x - pw.x, other.y - pw.y);
+        if (dist < pw.radius + other.radius + 2.2) {
+          const vRel = Math.hypot(other.vx - pw.vx, other.vy - pw.vy);
+          if (vRel > 18) {
+            this.fragmentDebris(pw, 6, 'struck by orbital debris');
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  private shiftFloatingOrigin(dx: number, dy: number): void {
+    this.originX += dx;
+    this.originY += dy;
+    const shiftBody = (b: planck.Body) => {
+      const p = b.getPosition();
+      b.setPosition(planck.Vec2(p.x - dx, p.y - dy));
+    };
+    shiftBody(this.craftBody);
+    for (const d of this.debris) {
+      if (d.body) shiftBody(d.body);
+    }
+    for (const ac of this.autoCrafts) {
+      if (ac.body) shiftBody(ac.body);
+    }
+    for (const bul of this.bullets) {
+      shiftBody(bul.body);
+    }
+  }
+
+  private syncCraftMass(): void {
+    // Recompute true composite mass, Center of Mass (including asymmetric clamped satellites!), and Moment of Inertia
+    const fuelFrac = this.maxFuel > 0 ? Math.max(0, this.fuel / this.maxFuel) : 0;
+    let totalMass = 0;
+    let sumMX = 0;
+    let sumMY = 0;
+
+    const pieces: { m: number; x: number; y: number; r2: number }[] = [];
+
+    for (const f of this.fixtures) {
+      if (f.meta.broken) continue;
+      const def = f.meta.defId ? PARTS[f.meta.defId] : null;
+      const partFuel = def?.fuelCapacity ? def.fuelCapacity * fuelFrac : 0;
+      const m = f.meta.dryMass + partFuel + f.meta.storedCargoMass;
+      const r2 = (f.meta.w * f.meta.w + f.meta.h * f.meta.h) / 12;
+      pieces.push({ m, x: f.meta.cx, y: f.meta.cy, r2 });
+      totalMass += m;
+      sumMX += m * f.meta.cx;
+      sumMY += m * f.meta.cy;
+    }
+
+    for (const c of this.clampedObjects) {
+      const r2 = 0.5 * c.radius * c.radius;
+      pieces.push({ m: c.mass, x: c.lx, y: c.ly, r2 });
+      totalMass += c.mass;
+      sumMX += c.mass * c.lx;
+      sumMY += c.mass * c.ly;
+    }
+
+    totalMass = Math.max(80, totalMass);
+    const comX = sumMX / totalMass;
+    const comY = sumMY / totalMass;
+
+    let inertia = 0;
+    for (const p of pieces) {
+      const dx = p.x - comX;
+      const dy = p.y - comY;
+      inertia += p.m * (p.r2 + dx * dx + dy * dy);
+    }
+
+    this.craftBody.setMassData({
+      mass: totalMass,
+      center: planck.Vec2(comX, comY),
+      I: Math.max(60, inertia),
+    });
+  }
+
+  private spawnSparkBurst(wx: number, wy: number, color: string, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 8 + Math.random() * 28;
+      this.sparks.push({
+        x: wx,
+        y: wy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        life: 0.35 + Math.random() * 0.25,
+        maxLife: 0.6,
+        color,
+        size: 2.2,
+      });
+    }
+  }
+
+  private updateGuidelineOffset(craftPos: { x: number; y: number }): void {
+    let bestDist = Infinity;
+    let bestPt: { x: number; y: number } | null = null;
+    for (const pt of this.planEstimate.waypoints) {
+      const d = Math.hypot(pt.x - craftPos.x, pt.y - craftPos.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPt = { x: pt.x, y: pt.y };
+      }
+    }
+    this.nearestGuidelinePoint = bestPt;
+    this.guidelineOffsetMeters = bestDist;
+  }
+
+  private updatePrediction(): void {
+    const pos = this.getCraftWorldPos();
+    const vel = this.getCraftWorldVel();
+    const R = this.scaleCfg.planetRadius;
+    const atmo = this.scaleCfg.atmosphereHeight;
+    const craftMass = Math.max(80, this.craftBody.getMass());
+
+    let totalChuteDrag = 0;
+    for (const item of this.fixtures) {
+      if (!item.meta.broken && item.meta.kind === 'part' && item.meta.defId) {
+        totalChuteDrag += PARTS[item.meta.defId]?.chuteDrag ?? 0;
+      }
+    }
+
+    let x = pos.x;
+    let y = pos.y;
+    let vx = vel.x;
+    let vy = vel.y;
+    let simChute = this.chuteDeployed;
+
+    const pts: { x: number; y: number }[] = [{ x, y }];
+    const baseStepDt = this.scaleCfg.planetRadius >= 500_000 ? 18 : 0.65;
+    let landingAngle: number | null = null;
+
+    for (let i = 0; i < 160; i++) {
+      const r = Math.hypot(x, y);
+      const alt = r - R - this.craftBottomOffset;
+      if (alt <= 0.1) {
+        landingAngle = normalizeAngle(Math.atan2(x, y));
+        break;
+      }
+      const stepDt = alt < atmo ? Math.min(baseStepDt, 0.35) : baseStepDt;
+      const g = this.mu / (r * r);
+      const ux = x / r;
+      const uy = y / r;
+      vx -= ux * g * stepDt;
+      vy -= uy * g * stepDt;
+
+      if (alt < atmo) {
+        const vr = vx * ux + vy * uy;
+        if (!simChute && !this.blueprint.advancedStaging && totalChuteDrag > 0 && vr < -6 && alt < atmo * 0.62) {
+          simChute = true;
+        }
+        const hRatio = Math.max(0, 1 - alt / atmo);
+        const airDensity = hRatio * hRatio;
+        const spd = Math.hypot(vx, vy);
+        if (spd > 0.1) {
+          const dragForce = simChute
+            ? totalChuteDrag * 2.4 * airDensity * spd * spd
+            : 0.42 * 0.085 * airDensity * spd * spd;
+          const dragAcc = dragForce / craftMass;
+          const factor = Math.max(0.25, 1 - (dragAcc * stepDt) / spd);
+          vx *= factor;
+          vy *= factor;
+        }
+      }
+
+      x += vx * stepDt;
+      y += vy * stepDt;
+      pts.push({ x, y });
+    }
+
+    this.predictedArc = pts;
+    this.predictedLandingAngle = landingAngle;
+    this.predictedLandingZone = landingAngle !== null ? getSurfaceZoneAtAngle(landingAngle) : null;
+  }
+
+  private finishMission(
+    outcome: MissionSummary['outcome'],
+    landingZone: SurfaceZone | null,
+    touchdownSpeed: number
+  ): void {
+    if (this.finished) return;
+    this.finished = true;
+
+    const craftPos = this.getCraftWorldPos();
+    const craftVel = this.getCraftWorldVel();
+    const stats = computeCraftStats(this.blueprint, this.scaleCfg);
+
+    // Collect any debris physically trapped inside/riding along with the scoop at touchdown!
+    const catalogReturned: CatalogEntry[] = [];
+    const catalogMuseumReturned: CatalogEntry[] = [];
+    let scoopSmallBonus = 0;
+    let scoopMediumBonus = 0;
+
+    if (outcome === 'landed') {
+      // 1. All objects safely affixed to Mag-Lock Salvage Clamps -> Museum Exhibit quality!
+      for (const c of this.clampedObjects) {
+        if (c.catalog) {
+          catalogReturned.push(c.catalog);
+          catalogMuseumReturned.push(c.catalog);
+          if (c.tier === 'player') this.removedDebrisIds.add(c.sourceDebrisId);
+        } else {
+          scoopMediumBonus += 175;
+          this.smallCaptured += 1;
+        }
+      }
+
+      // 2. Any loose debris physically riding inside the scoop at touchdown
+      for (const d of this.debris) {
+        if (d.removed) continue;
+        const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+        if (dist <= 9.5) {
+          if (d.catalog) {
+            catalogReturned.push(d.catalog);
+            if (d.tier === 'player') this.removedDebrisIds.add(d.id);
+          } else if (d.tier === 'medium') {
+            scoopMediumBonus += 145;
+            this.smallCaptured += 1;
+          } else {
+            scoopSmallBonus += 48;
+            this.smallCaptured += 1;
+          }
+        }
+      }
+    }
+
+    // Salvage value from embedded cork/aerogel flecks + swept micro-dust + scooped loose debris
+    let rawSalvage = scoopSmallBonus + scoopMediumBonus + this.dustSalvageValue;
+    for (const sp of this.embeddedSpecks) {
+      rawSalvage += sp.value;
+    }
+
+    let catalogBonus = 0;
+    let researchEarned = 0;
+    for (const c of catalogReturned) {
+      catalogBonus += c.salvageValue;
+      researchEarned += c.researchValue;
+    }
+    for (const c of this.catalogDeorbited) {
+      researchEarned += Math.max(2, Math.round(c.researchValue * 0.35));
+    }
+    for (const c of this.catalogExited) {
+      researchEarned += Math.max(2, Math.round(c.researchValue * 0.35));
+    }
+    // Research from bringing back embedded micro-dust & micro-debris samples
+    if (outcome === 'landed') {
+      researchEarned += Math.floor((this.microCaptured + this.smallCaptured) * 0.7 + this.dustCaptured * 0.12);
+    }
+
+    let salvageEarnings = 0;
+    let partReuseRefund = 0;
+    let recoveryCost = 0;
+    let saltwaterPenalty = 0;
+    let restrictedFine = 0;
+
+    if (outcome === 'landed' && landingZone) {
+      const effectiveSalvageMul =
+        landingZone.kind === 'ocean' && stats.hasSealedBay ? 0.94 : landingZone.salvageMultiplier;
+      salvageEarnings = Math.round((rawSalvage + catalogBonus) * effectiveSalvageMul);
+      if (landingZone.kind === 'ocean' && !stats.hasSealedBay && rawSalvage + catalogBonus > 0) {
+        saltwaterPenalty = Math.round((rawSalvage + catalogBonus) * (1 - landingZone.salvageMultiplier));
+      }
+      recoveryCost = landingZone.recoveryFee;
+      restrictedFine = landingZone.finePerImpact;
+      // Per-fixture refurbishment refund: worn cork costs cork replacement, broken wings refund $0,
+      // and undamaged rocket stages keep full refurbishment reuse!
+      if (this.launchCostPaid > 0) {
+        let rawRefund = 0;
+        for (const f of this.fixtures) {
+          if (f.meta.broken) continue;
+          const hpFrac = Math.max(0, Math.min(1, f.meta.hp / Math.max(1, f.meta.maxHp)));
+          rawRefund += f.meta.unitCost * landingZone.partReuseRatio * hpFrac;
+        }
+        partReuseRefund = Math.min(this.launchCostPaid, Math.round(rawRefund));
+      }
+    } else {
+      // Failed / stranded / burned up — lose cargo salvage, no part reuse
+      catalogBonus = 0;
+      salvageEarnings = 0;
+      if (landingZone && landingZone.finePerImpact > 0) {
+        restrictedFine = landingZone.finePerImpact;
+      }
+    }
+
+    // Create persistent player-debris entry if craft was stranded or destroyed in orbit!
+    let playerDebrisCreated: CatalogEntry | null = null;
+    if ((outcome === 'stranded' || outcome === 'crashed') && this.currentAltitude > this.scaleCfg.atmosphereHeight * 0.6) {
+      const nextSeq = this.stateRef.persistentPlayerDebris.length + 1 + this.missionNumber;
+      const entry = createPlayerDebrisCatalogEntry(
+        nextSeq,
+        this.blueprint.name,
+        this.craftBody.getMass(),
+        outcome === 'stranded' ? 'stranded out of fuel' : 'orbital breakup'
+      );
+      playerDebrisCreated = entry;
+      this.stateRef.persistentPlayerDebris.push({
+        id: `ply_${entry.catalogId}_${Date.now()}`,
+        tier: 'player',
+        shellId: this.flightPlan.targetShellId,
+        x: craftPos.x,
+        y: craftPos.y,
+        vx: craftVel.x,
+        vy: craftVel.y,
+        angle: this.craftBody.getAngle(),
+        omega: this.craftBody.getAngularVelocity() || 0.8,
+        mass: entry.mass,
+        radius: entry.radius,
+        material: entry.material,
+        catalog: entry,
+      });
+    }
+
+    // Remove any persistent player debris that was successfully cleaned up or fragmented
+    if (this.removedDebrisIds.size > 0) {
+      this.stateRef.persistentPlayerDebris = this.stateRef.persistentPlayerDebris.filter(
+        (pd) => !this.removedDebrisIds.has(pd.id)
+      );
+    }
+
+    const damagedAutos = this.autoCrafts.filter((ac) => ac.damagedByPlayer || ac.destroyed);
+    const autoDroneDamageCost = damagedAutos.reduce((sum, ac) => sum + (ac.destroyed ? 520 : 240), 0);
+    const damagedAutoSiteIds = damagedAutos.map((ac) => ac.siteId);
+
+    const bountyEarnings = Math.round(this.liveBountyEarned);
+    const gross = bountyEarnings + salvageEarnings + partReuseRefund;
+    const netCash = gross - recoveryCost - restrictedFine - autoDroneDamageCost - this.launchCostPaid;
+
+    const eligibleForAutomation =
+      outcome === 'landed' &&
+      stats.autopilotCapable &&
+      landingZone !== null &&
+      landingZone.kind !== 'restricted' &&
+      netCash > 0;
+
+    // Credit persistent ring cleanup progress for dust & embedded fragments safely hauled home!
+    const targetShell = this.flightPlan.stayInLowestRing
+      ? this.scaleCfg.shells[0].id
+      : this.flightPlan.targetShellId;
+    if (outcome === 'landed') {
+      const haulCleanup =
+        this.dustCaptured * 0.14 +
+        this.microCaptured * 0.65 +
+        this.smallCaptured * 1.2 +
+        catalogReturned.length * 5.0;
+      this.addRingCleanup(targetShell, haulCleanup);
+    }
+
+    this.summary = {
+      missionNumber: this.missionNumber,
+      outcome,
+      landingZone,
+      touchdownSpeed,
+      durationSec: this.elapsedSec,
+      dustCaptured: this.dustCaptured,
+      microCaptured: this.microCaptured,
+      smallCaptured: this.smallCaptured,
+      debrisVaporized: this.debrisVaporized,
+      debrisEjected: this.debrisEjected,
+      catalogReturned,
+      catalogMuseumReturned,
+      catalogDeorbited: this.catalogDeorbited,
+      catalogExited: this.catalogExited,
+      bountyEarnings,
+      salvageEarnings,
+      catalogBonus: outcome === 'landed' ? catalogBonus : 0,
+      contractBonus: 0,
+      partReuseRefund,
+      recoveryCost,
+      saltwaterPenalty,
+      restrictedFine,
+      autoDroneCollisions: this.autoDroneCollisions,
+      autoDroneDamageCost,
+      damagedAutoSiteIds,
+      launchCostPaid: this.launchCostPaid,
+      netCash,
+      researchEarned,
+      playerDebrisCreated,
+      kesslerEvents: this.kesslerEvents,
+      eligibleForAutomation,
+      blueprintName: this.blueprint.name,
+      targetShellId: targetShell,
+      corkWornAway: this.corkWornAway,
+      conjunctionsPrevented: this.conjunctionsPrevented,
+      moonDiscoveredNow: this.moonDiscoveredNow,
+      ringCleanupGained: { ...this.ringCleanupGained },
+    };
+  }
+}

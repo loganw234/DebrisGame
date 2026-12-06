@@ -1,0 +1,428 @@
+export type PartSet = 'rocket' | 'collector';
+
+export type PartCategory =
+  | 'pod'
+  | 'tank'
+  | 'engine'
+  | 'recovery'
+  | 'rcs'
+  | 'decoupler'
+  | 'capture'
+  | 'tool'
+  | 'armor'
+  | 'bay';
+
+export type PanelMaterialId = 'cork' | 'aluminum' | 'steel' | 'aerogel' | 'whipple';
+
+export interface PanelMaterialSpec {
+  id: PanelMaterialId;
+  name: string;
+  description: string;
+  densityPerMeter: number; // kg per meter length per 0.1m thickness
+  costPerMeter: number;
+  hpPerThickness: number;
+  captureKind: 'embed' | 'bounce' | 'shield';
+  maxEmbedSpeed: number; // m/s relative speed for safe embedding
+  restitution: number;
+  friction: number;
+  maxCapacityPerMeter: number; // max micro-debris pieces embedded per meter
+  unlockTechId?: string;
+  stroke: string;
+  fill: string;
+  hatch: 'dots' | 'diag' | 'cross' | 'foam' | 'double';
+}
+
+export interface Hardpoint {
+  id: string;
+  x: number; // meters relative to part center (craft local: +x right, +y up/nose)
+  y: number;
+  accepts: ('rocket' | 'collector' | 'structure')[];
+}
+
+export interface PartDefinition {
+  id: string;
+  name: string;
+  set: PartSet;
+  category: PartCategory;
+  description: string;
+  width: number; // meters
+  height: number; // meters
+  mass: number; // dry mass kg
+  cost: number;
+  hp: number;
+  unlockTechId?: string;
+  fuelCapacity?: number; // kg propellant
+  thrust?: number; // N (scaled by scaleConfig propulsion multiplier)
+  isp?: number; // effective exhaust velocity m/s
+  rcsTorque?: number; // N*m
+  chuteDrag?: number;
+  ammoCapacity?: number;
+  toolType?: 'gun' | 'magnet' | 'net' | 'dragsail';
+  pdRange?: number; // point-defense intercept range (m)
+  pdCooldown?: number; // seconds between shots
+  magClampCapacity?: number; // number of large cataloged/medium objects that can affix to this block
+  dragSailCharges?: number; // deployable drag-sail de-orbit kits
+  captureMaterial?: PanelMaterialId;
+  sealed?: boolean; // prevents ocean saltwater corrosion penalty
+  autopilotCapable?: boolean;
+  defaultStage?: number; // 0 = launch, 1 = upper/collector, 2 = recovery
+  hardpoints: Hardpoint[];
+}
+
+export interface PlacedPart {
+  uid: string;
+  defId: string;
+  x: number; // craft-local meters (+y is nose/up, +x is right)
+  y: number;
+  rotation: number; // radians
+  stage: number; // used in Advanced Mode staging
+}
+
+export interface AnchorRef {
+  x: number;
+  y: number;
+}
+
+export interface TrussMember {
+  uid: string;
+  a: AnchorRef;
+  b: AnchorRef;
+}
+
+export interface CustomPanel {
+  uid: string;
+  a: AnchorRef;
+  b: AnchorRef;
+  material: PanelMaterialId;
+  thickness: number; // 0.12 to 0.55 meters
+}
+
+export interface CraftBlueprint {
+  id: string;
+  name: string;
+  parts: PlacedPart[];
+  trusses: TrussMember[];
+  panels: CustomPanel[];
+  advancedStaging: boolean;
+  isBootstrap?: boolean;
+}
+
+export interface CraftStats {
+  dryMass: number;
+  fuelMass: number;
+  wetMass: number;
+  totalThrust: number;
+  effectiveIsp: number;
+  deltaV: number; // m/s (Tsiolkovsky)
+  twr: number;
+  totalCost: number;
+  comX: number;
+  comY: number;
+  hasPod: boolean;
+  hasEngine: boolean;
+  hasChute: boolean;
+  hasGun: boolean;
+  hasMagnet: boolean;
+  hasSealedBay: boolean;
+  autopilotCapable: boolean;
+  warnings: string[];
+}
+
+export type SurfaceZoneKind = 'spaceport' | 'plains' | 'ocean' | 'mountains' | 'restricted';
+
+export interface SurfaceZone {
+  id: string;
+  name: string;
+  kind: SurfaceZoneKind;
+  startAngle: number; // radians (0 = +y north / initial spaceport, increases clockwise)
+  endAngle: number;
+  salvageMultiplier: number; // e.g. 1.0 spaceport, 0.85 ocean
+  recoveryFee: number; // flat base cost
+  partReuseRatio: number; // fraction of intact craft cost refunded
+  finePerImpact: number; // penalty for dropping debris / landing in restricted zone
+  color: string;
+}
+
+export interface OrbitalShell {
+  id: string;
+  name: string;
+  code: string;
+  minAlt: number; // meters above surface
+  maxAlt: number;
+  targetAlt: number;
+  smallDebrisCount: number;
+  catalogObjectCount: number;
+  dustDensity: number; // relative density of untracked <1cm micro-dust across this orbital band
+  hazardRating: number; // 0 = starter safe .. 1.6+ = extreme lethal shrapnel environment
+  hazardLabel: string;
+  retrogradeFraction: number; // fraction moving opposite / high relative speed
+  eccentricitySpread: number;
+  bountyMultiplier: number;
+  color: string;
+}
+
+export interface ScaleConfig {
+  presetId: 'compact' | 'medium' | 'earth' | 'custom';
+  label: string;
+  planetRadius: number; // meters
+  surfaceGravity: number; // m/s^2
+  atmosphereHeight: number; // meters
+  autoScalePropulsion: boolean; // scales engine Isp/thrust for Earth-scale reachability
+  impactSlowMoEnabled: boolean; // slow time & zoom into heavy impacts / structural breakups
+  maxTimeWarp: number;
+  shells: OrbitalShell[];
+}
+
+export interface FlightPlan {
+  targetShellId: string;
+  orbitLoops: number; // e.g. 0.45 (sub-orbital skim) to 2.0 loops
+  stayInLowestRing: boolean; // keeps flight envelope inside VLEO/selected ring
+  landingZoneId: string;
+  landingAngle: number; // radians on planet circumference
+  speedBandTolerance: number; // +/- fraction around target orbital speed (e.g. 0.16)
+}
+
+export interface FlightPlanEstimate {
+  requiredDeltaV: number;
+  availableDeltaV: number;
+  reserveDeltaV: number;
+  fuelUsedRatio: number; // 0..2+
+  reservePercent: number; // can be negative if over budget
+  targetOrbitalSpeed: number;
+  minSafeSpeed: number;
+  maxSafeSpeed: number;
+  estimatedDurationSec: number;
+  totalSweep: number; // total clockwise radians from launch pad to chosen landing angle
+  feasible: boolean;
+  waypoints: { x: number; y: number; phase: 'ascent' | 'cruise' | 'descent' }[];
+}
+
+export type DebrisTier = 'micro' | 'small' | 'medium' | 'catalog' | 'player';
+
+export type ArtifactOrigin = 'historical' | 'comical' | 'procedural' | 'player';
+
+export type DebrisShapeId =
+  | 'booster'
+  | 'satellite'
+  | 'fairing'
+  | 'panel'
+  | 'toolbag'
+  | 'probe'
+  | 'wreck'
+  | 'glove'
+  | 'spatula'
+  | 'roadster'
+  | 'camera'
+  | 'toaster'
+  | 'flamingo'
+  | 'jar';
+
+export interface CatalogEntry {
+  catalogId: string; // e.g. OBJ-00005 or PLY-0001
+  name: string;
+  category: string;
+  year: number;
+  story: string;
+  origin?: ArtifactOrigin;
+  preferredShellId?: 'vleo' | 'leo' | 'sso' | 'meo' | 'geo';
+  agencyOrNation?: string;
+  realOrbitNote?: string;
+  educationalFact?: string;
+  comedicNote?: string;
+  mass: number; // kg
+  radius: number; // meters
+  material: 'aluminum' | 'titanium' | 'composite' | 'gold-foil' | 'steel';
+  shape: DebrisShapeId;
+  bountyValue: number;
+  salvageValue: number;
+  researchValue: number;
+  isPlayerDebris?: boolean;
+}
+
+export interface PersistentOrbitDebris {
+  id: string;
+  tier: DebrisTier;
+  shellId: string;
+  x: number; // float64 planet-centered meters
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  omega: number;
+  mass: number;
+  radius: number;
+  material: string;
+  catalog?: CatalogEntry;
+}
+
+export type CatalogRecoveryMethod = 'museum' | 'returned' | 'deorbited' | 'exited';
+
+export interface RecoveredCatalogRecord {
+  catalogId: string;
+  name: string;
+  category: string;
+  story: string;
+  year?: number;
+  origin?: ArtifactOrigin;
+  shape?: DebrisShapeId;
+  agencyOrNation?: string;
+  realOrbitNote?: string;
+  educationalFact?: string;
+  comedicNote?: string;
+  method: CatalogRecoveryMethod;
+  rewardCash: number;
+  rewardResearch: number;
+  missionNumber: number;
+}
+
+export interface TechNode {
+  id: string;
+  tier: 0 | 1 | 2 | 3;
+  col: number; // tree column (0 = root, 1..3 = tiers)
+  row: number; // tree row (0..2)
+  requires: string[]; // prerequisite tech node IDs
+  name: string;
+  description: string;
+  researchCost: number;
+  cashCost: number;
+  unlocksSummary: string;
+  previewPartIds: string[];
+}
+
+export interface ActiveContract {
+  id: string;
+  title: string;
+  description: string;
+  kind: 'bulk_small' | 'eject_debris' | 'return_catalog' | 'clean_landing' | 'museum_maglock' | 'sweep_dust';
+  targetCount: number;
+  progress: number;
+  targetShellId?: 'vleo' | 'leo' | 'sso' | 'meo' | 'geo';
+  targetCatalogId?: string;
+  rewardCash: number;
+  rewardResearch: number;
+  completed: boolean;
+  source?: 'agency' | 'museum';
+  acceptedAtMs?: number;
+  expiresAtMs?: number; // 1 hour realtime expiration (no penalty on expiry!)
+  offerExpiresAtMs?: number;
+}
+
+export interface AutomatedLaunchSite {
+  id: string;
+  name: string;
+  angle: number; // radians on planet ring
+  unlocked: boolean;
+  unlockCost: number;
+  assignedBlueprintName: string | null;
+  assignedBlueprint?: CraftBlueprint;
+  assignedTargetShellId?: string;
+  assignedOrbitLoops?: number;
+  provenCashPerCycle: number;
+  provenResearchPerCycle: number;
+  provenDebrisCleared: number;
+  cycleDurationSec: number;
+  cycleProgressSec: number;
+  active: boolean;
+  paused?: boolean;
+}
+
+export interface NewspaperIssue {
+  id: string;
+  editionNumber: number;
+  missionNumber: number;
+  dateLabel: string;
+  headline: string;
+  subhead: string;
+  body: string;
+  quoteSpeaker?: string;
+  quoteText?: string;
+  tag: 'incident' | 'milestone' | 'mission' | 'museum' | 'fleet' | 'moon' | 'finale';
+  snapshotDataUrl?: string;
+  snapshotCaption?: string;
+  read?: boolean;
+}
+
+export interface MissionSummary {
+  missionNumber: number;
+  outcome: 'landed' | 'crashed' | 'stranded' | 'burned_up' | 'escaped';
+  landingZone: SurfaceZone | null;
+  touchdownSpeed: number;
+  durationSec: number;
+  dustCaptured: number; // untracked <1cm particulate grains swept by cork/aerogel
+  microCaptured: number;
+  smallCaptured: number;
+  debrisVaporized: number;
+  debrisEjected: number;
+  catalogReturned: CatalogEntry[];
+  catalogMuseumReturned: CatalogEntry[];
+  catalogDeorbited: CatalogEntry[];
+  catalogExited: CatalogEntry[];
+  bountyEarnings: number;
+  salvageEarnings: number;
+  catalogBonus: number;
+  contractBonus: number;
+  partReuseRefund: number;
+  recoveryCost: number;
+  saltwaterPenalty: number;
+  restrictedFine: number;
+  autoDroneCollisions: number;
+  autoDroneDamageCost: number;
+  damagedAutoSiteIds: string[];
+  launchCostPaid: number;
+  netCash: number;
+  researchEarned: number;
+  playerDebrisCreated: CatalogEntry | null;
+  kesslerEvents: number;
+  eligibleForAutomation: boolean;
+  blueprintName: string;
+  targetShellId: string;
+  corkWornAway: boolean;
+  conjunctionsPrevented: number;
+  moonDiscoveredNow: boolean;
+  ringCleanupGained: Record<string, number>;
+  snapshotDataUrl?: string;
+  snapshotCaption?: string;
+}
+
+export type TutorialStep =
+  | 'build_pod'
+  | 'build_tank'
+  | 'build_engine'
+  | 'build_chute'
+  | 'build_cork'
+  | 'launch_ready'
+  | 'plan_map'
+  | 'plan_route'
+  | 'plan_fuel'
+  | 'flight_ignite'
+  | 'flight_watch'
+  | 'completed';
+
+export interface GameState {
+  cash: number;
+  research: number;
+  missionCount: number;
+  unlockedTechIds: string[];
+  recoveredCatalog: RecoveredCatalogRecord[];
+  persistentPlayerDebris: PersistentOrbitDebris[];
+  contracts: ActiveContract[];
+  contractOffers?: ActiveContract[];
+  launchSites: AutomatedLaunchSite[];
+  scaleConfig: ScaleConfig;
+  currentBlueprint: CraftBlueprint;
+  savedBlueprints?: CraftBlueprint[];
+  provenShellIds?: string[];
+  ringCleanup?: Record<string, number>; // 0..100 cleanup % per orbital band
+  newspapers?: NewspaperIssue[];
+  seenStoryEvents?: string[];
+  introSeen?: boolean;
+  tutorialStep?: TutorialStep;
+  victoryTriggered?: boolean;
+  cycleCount?: number;
+  moonDiscovered?: boolean;
+  audioMuted?: boolean;
+  audioVolume?: number;
+  currentFlightPlan: FlightPlan;
+  totalDebrisCleared: number;
+  kesslerIndex: number; // 0..100+
+}
