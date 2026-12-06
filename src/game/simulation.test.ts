@@ -1723,4 +1723,58 @@ describe('DebrisGame core physics & catalog', () => {
     expect(unshielded.thermalStress).toBeGreaterThan(5);
     expect(shielded.thermalStress).toBeLessThan(unshielded.thermalStress * 0.35);
   });
+
+  it('supports Tactical Pause [Space] and 0.25x Precision Slow-Mo [Shift]', () => {
+    const state = makeTestState('compact');
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+
+    // Normal 1x step
+    const baseInput = {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: 0,
+      aimWorldY: 2000,
+    };
+    sim.step(0.1, baseInput);
+    expect(sim.elapsedSec).toBeCloseTo(0.1, 4);
+    expect(sim.effectiveTimeScale).toBe(1);
+
+    // Pause freezes simulation clock & craft coordinates completely
+    sim.togglePause();
+    expect(sim.paused).toBe(true);
+    const posBeforePause = sim.getCraftWorldPos();
+    const elapsedBeforePause = sim.elapsedSec;
+    sim.step(0.5, { ...baseInput, throttleUp: true });
+    expect(sim.elapsedSec).toBe(elapsedBeforePause);
+    expect(sim.effectiveTimeScale).toBe(0);
+    expect(sim.getCraftWorldPos().x).toBe(posBeforePause.x);
+    expect(sim.getCraftWorldPos().y).toBe(posBeforePause.y);
+
+    // Resume + hold Shift (slowMode: true) -> runs at exactly 0.25x even when timeWarp is 4x!
+    sim.togglePause();
+    expect(sim.paused).toBe(false);
+    sim.timeWarp = 4;
+    const elapsedBeforeSlow = sim.elapsedSec;
+    sim.step(0.2, { ...baseInput, slowMode: true });
+    expect(sim.slowModeActive).toBe(true);
+    expect(sim.effectiveTimeScale).toBe(0.25);
+    expect(sim.elapsedSec - elapsedBeforeSlow).toBeCloseTo(0.05, 4);
+
+    // Releasing Shift returns cleanly to configured timeWarp
+    const elapsedAfterSlow = sim.elapsedSec;
+    sim.step(0.05, { ...baseInput, slowMode: false });
+    expect(sim.slowModeActive).toBe(false);
+    expect(sim.effectiveTimeScale).toBe(4);
+    expect(sim.elapsedSec - elapsedAfterSlow).toBeCloseTo(0.2, 4);
+  });
 });

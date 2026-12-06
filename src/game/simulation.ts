@@ -52,6 +52,7 @@ export interface FlightInput {
   fireGun: boolean;
   magnetActive: boolean;
   grappleActive?: boolean;
+  slowMode?: boolean;
   aimWorldX: number;
   aimWorldY: number;
 }
@@ -313,6 +314,9 @@ export class FlightSimulation {
   public craftDestroyed = false;
   public elapsedSec = 0;
   public timeWarp = 1;
+  public paused = false;
+  public slowModeActive = false;
+  public effectiveTimeScale = 1;
   public launched = false;
   public finished = false;
   public summary: MissionSummary | null = null;
@@ -1765,8 +1769,23 @@ export class FlightSimulation {
     }
   }
 
+  public togglePause(): boolean {
+    if (this.finished) return this.paused;
+    this.paused = !this.paused;
+    if (this.paused) {
+      this.effectiveTimeScale = 0;
+      this.slowModeActive = false;
+    }
+    return this.paused;
+  }
+
   public step(realDt: number, input: FlightInput): void {
     if (this.finished) return;
+    if (this.paused) {
+      this.effectiveTimeScale = 0;
+      this.slowModeActive = false;
+      return;
+    }
 
     // Update toast lifetimes & impact slow-mo timers in real wall-clock time
     for (let i = this.toasts.length - 1; i >= 0; i--) {
@@ -1783,6 +1802,12 @@ export class FlightSimulation {
       effectiveWarp = Math.min(effectiveWarp, 2);
     }
 
+    // Hold-to-Slow tactical precision mode ([Shift] -> 0.25x speed)
+    this.slowModeActive = Boolean(input.slowMode);
+    if (this.slowModeActive) {
+      effectiveWarp = 0.25;
+    }
+
     // Impact / Thermal Slow-Mo Cam time dilation (brief dramatic slow-down, then smooth ease back to 1.0x)
     if (this.impactFocus) {
       this.impactFocus.remainingRealSec -= realDt;
@@ -1793,9 +1818,11 @@ export class FlightSimulation {
         const baseScale = this.impactFocus.severity === 'heat' ? 0.24 : 0.14;
         const slowScale = progress < 0.7 ? baseScale : baseScale + ((progress - 0.7) / 0.3) * (1 - baseScale);
         this.impactFocus.timeScale = slowScale;
-        effectiveWarp = slowScale;
+        effectiveWarp = this.slowModeActive ? Math.min(0.25, slowScale) : slowScale;
       }
     }
+
+    this.effectiveTimeScale = effectiveWarp;
 
     const totalSimDt = Math.min(0.25, realDt * effectiveWarp);
     const subSteps = Math.max(1, Math.min(16, Math.ceil(totalSimDt / (1 / 60))));

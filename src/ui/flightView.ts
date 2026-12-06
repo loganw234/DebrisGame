@@ -73,7 +73,9 @@ export class FlightView {
   private elHaul!: HTMLElement;
   private elPredZone!: HTMLElement;
   private elFeed!: HTMLElement;
+  private elWarpBtn!: HTMLButtonElement;
   private elWarpVal!: HTMLElement;
+  private elPauseBtn!: HTMLButtonElement;
   private elStageBtn!: HTMLButtonElement;
   private elGuidanceBtn!: HTMLButtonElement;
   private elSasBtn!: HTMLButtonElement;
@@ -127,6 +129,7 @@ export class FlightView {
     sfx.stopFlightAmbience();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('mouseup', this.onMouseUp);
   }
@@ -226,11 +229,12 @@ export class FlightView {
                 <button class="btn" id="btn-cam-sweep" style="${guided ? 'display:none;' : ''}">2: Sweep</button>
                 <button class="btn" id="btn-cam-map">${guided ? 'Map View [M]' : '3: Map [M]'}</button>
                 <button class="btn" id="btn-target" style="${guided ? 'display:none;' : ''}" title="Cycle Target Lock [T] (or click tracked object on Map)">${UI_ICONS.target}<span>Target [T]</span></button>
-                <button class="btn" id="btn-warp">Warp <span id="hud-warp">1x</span></button>
+                <button class="btn" id="btn-pause" title="Toggle Tactical Pause [Space]">⏸ Pause [Space]</button>
+                <button class="btn" id="btn-warp" title="Cycle Time Warp [.] · Hold [Shift] for 0.25× Slow-Mo">Warp <span id="hud-warp">1x</span></button>
                 ${guided ? `<button class="btn" id="btn-show-full-hud" style="margin-left:auto;font-size:10px;">Full HUD</button>` : ''}
               </div>
               <div class="btn-row" id="hud-adv-actions-row" style="margin-bottom:6px;${guided ? 'display:none;' : ''}">
-                <button class="btn" id="btn-stage">${isAdv ? 'Next Stage [Space]' : 'Deploy Chute [P]'}</button>
+                <button class="btn" id="btn-stage">${isAdv ? 'Next Stage [B]' : 'Deploy Chute [P]'}</button>
                 <button class="btn amber" id="btn-clamps" style="display:none;">Release Clamps [J]</button>
                 <button class="btn amber" id="btn-sail" style="display:none;">Drag-Sail [V]</button>
                 <button class="btn primary" id="btn-net" style="display:none;">Net [N]</button>
@@ -239,8 +243,8 @@ export class FlightView {
               <div class="controls-hint" id="hud-controls-hint">
                 ${
                   guided
-                    ? `<span class="kbd">G</span> Autopilot · <span class="kbd">.</span> Speed Up (Warp) · <span class="kbd">M</span> Planet Map · Sit back &amp; enjoy your first launch!`
-                    : `<span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">T</span> Lock · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp`
+                    ? `<span class="kbd">G</span> Autopilot · <span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">.</span> Warp · <span class="kbd">M</span> Map`
+                    : `<span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp`
                 }
               </div>
             </div>
@@ -269,7 +273,9 @@ export class FlightView {
     this.elHaul = this.root.querySelector('#hud-haul')!;
     this.elPredZone = this.root.querySelector('#hud-pred-zone')!;
     this.elFeed = this.root.querySelector('#hud-feed')!;
+    this.elWarpBtn = this.root.querySelector('#btn-warp') as HTMLButtonElement;
     this.elWarpVal = this.root.querySelector('#hud-warp')!;
+    this.elPauseBtn = this.root.querySelector('#btn-pause') as HTMLButtonElement;
     this.elStageBtn = this.root.querySelector('#btn-stage') as HTMLButtonElement;
     this.elGuidanceBtn = this.root.querySelector('#btn-guidance') as HTMLButtonElement;
     this.elSasBtn = this.root.querySelector('#btn-sas') as HTMLButtonElement;
@@ -328,6 +334,16 @@ export class FlightView {
   private onKeyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase();
     this.keys.add(k);
+    if (k === ' ') {
+      e.preventDefault();
+      if (!e.repeat && !this.sim.finished) {
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur();
+        }
+        this.sim.togglePause();
+      }
+      return;
+    }
     if (k === 'x') this.sim.throttle = 0;
     else if (k === 'z') this.sim.throttle = 1;
     else if (k === 'g') this.sim.toggleGuidance();
@@ -337,11 +353,8 @@ export class FlightView {
     else if (k === 'v') this.sim.deployDragSail();
     else if (k === 'n') this.sim.deployCaptureNet();
     else if (k === 'p') this.sim.triggerChute();
-    else if (k === ' ') {
-      e.preventDefault();
-      if (!this.sim.launched) this.sim.igniteAutopilot();
-      else this.sim.triggerNextStage();
-    } else if (k === '1') this.setCameraMode('close');
+    else if (k === 'b') this.sim.triggerNextStage();
+    else if (k === '1') this.setCameraMode('close');
     else if (k === '2') this.setCameraMode('sweep');
     else if (k === '3') this.setCameraMode('map');
     else if (k === 'm') this.setCameraMode(this.camMode === 'map' ? 'close' : 'map');
@@ -353,6 +366,12 @@ export class FlightView {
     this.keys.delete(e.key.toLowerCase());
   };
 
+  private onWindowBlur = (): void => {
+    this.keys.clear();
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+  };
+
   private onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) this.mouseDownLeft = false;
     if (e.button === 2) this.mouseDownRight = false;
@@ -361,6 +380,7 @@ export class FlightView {
   private bindEvents(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('resize', this.onResize);
     window.addEventListener('mouseup', this.onMouseUp);
 
@@ -375,13 +395,14 @@ export class FlightView {
       this.mouseScreenX = e.clientX - rect.left;
       this.mouseScreenY = e.clientY - rect.top;
       if (e.button === 0) {
-        // Click directly on a tracked/catalog/conjunction object on Map (or Shift-click anywhere) to lock rendezvous target!
+        // Click directly on a tracked/catalog/conjunction object on Map (or Alt-click anywhere) to lock rendezvous target!
+        // Leave Shift+LMB free so players can fire weapons/lasers smoothly in 0.25x slow mode!
         const hasManualWeapon = this.sim.fixtures.some(
           (f) =>
             !f.meta.broken &&
             (f.meta.defId === 'kinetic_gun' || f.meta.defId === 'pd_rotary' || f.meta.defId === 'laser_nudger')
         );
-        if (this.camMode === 'map' || e.shiftKey || !hasManualWeapon) {
+        if (this.camMode === 'map' || e.altKey || !hasManualWeapon) {
           if (this.tryPickTargetAtScreen(this.mouseScreenX, this.mouseScreenY)) {
             return;
           }
@@ -413,7 +434,11 @@ export class FlightView {
     this.root.querySelector('#btn-cam-sweep')!.addEventListener('click', () => this.setCameraMode('sweep'));
     this.root.querySelector('#btn-cam-map')!.addEventListener('click', () => this.setCameraMode('map'));
     this.elTargetBtn.addEventListener('click', () => this.sim.cycleTargetLock());
-    this.root.querySelector('#btn-warp')!.addEventListener('click', () => this.cycleTimeWarp());
+    this.elPauseBtn.addEventListener('click', () => {
+      this.elPauseBtn.blur();
+      this.sim.togglePause();
+    });
+    this.elWarpBtn.addEventListener('click', () => this.cycleTimeWarp());
     this.elStageBtn.addEventListener('click', () => this.sim.triggerNextStage());
     this.root.querySelector('#btn-abort')!.addEventListener('click', () => this.sim.abortAndFinish());
     this.root.querySelector('#btn-show-full-hud')?.addEventListener('click', () => this.revealFullHud());
@@ -439,7 +464,7 @@ export class FlightView {
     const hint = this.root.querySelector('#hud-controls-hint');
     if (hint) {
       hint.innerHTML =
-        '<span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">T</span> Lock Target · <span class="kbd">RMB/E</span> Tractor · <span class="kbd">J</span> Clamps · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp';
+        '<span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp';
     }
     const showFullBtn = this.root.querySelector('#btn-show-full-hud') as HTMLElement | null;
     if (showFullBtn) showFullBtn.style.display = 'none';
@@ -583,6 +608,7 @@ export class FlightView {
         fireGun: this.mouseDownLeft && this.camMode !== 'map',
         magnetActive: this.mouseDownRight || this.keys.has('e'),
         grappleActive: this.keys.has('e'),
+        slowMode: this.keys.has('shift'),
         aimWorldX: aim.x,
         aimWorldY: aim.y,
       };
@@ -592,7 +618,7 @@ export class FlightView {
         this.sim.throttle,
         this.sim.currentAirDensity,
         this.sim.currentSpeed,
-        this.sim.launched && !this.sim.finished
+        this.sim.launched && !this.sim.finished && !this.sim.paused
       );
       this.draw();
       this.maybeCaptureSnapshot();
@@ -867,6 +893,20 @@ export class FlightView {
       `;
     } else {
       this.elFleetPill.style.display = 'none';
+    }
+
+    // Pause & Slow-Mo HUD controls state
+    this.elPauseBtn.className = `btn ${this.sim.paused ? 'amber' : ''}`;
+    this.elPauseBtn.textContent = this.sim.paused ? '▶ Resume [Space]' : '⏸ Pause [Space]';
+    if (this.sim.paused) {
+      this.elWarpVal.textContent = '0x';
+      this.elWarpBtn.className = 'btn';
+    } else if (this.sim.slowModeActive) {
+      this.elWarpVal.textContent = '0.25x';
+      this.elWarpBtn.className = 'btn primary';
+    } else {
+      this.elWarpVal.textContent = `${this.sim.timeWarp}x`;
+      this.elWarpBtn.className = `btn ${this.sim.timeWarp > 1 ? 'amber' : ''}`;
     }
 
     // Target Lock button label
@@ -1901,6 +1941,48 @@ export class FlightView {
 
     // 11. Top-Right Embedded Mini-Orbit Radar Inset (always gives planet-wide orientation!)
     this.drawMiniRadar(ctx, w - 104, 104, 84);
+
+    // 12. Tactical Pause [Space] & Precision 0.25x Slow-Mo [Shift] Overlay
+    if (this.sim.paused || this.sim.slowModeActive) {
+      ctx.save();
+      const isPaused = this.sim.paused;
+      const accent = isPaused ? '#f5b942' : '#38d9f5';
+      const borderAlpha = isPaused ? 0.55 : 0.35;
+
+      // Subtle viewport frame glow so time-dilation state is unmistakable without blocking view
+      ctx.strokeStyle = isPaused
+        ? `rgba(245, 185, 66, ${borderAlpha})`
+        : `rgba(56, 217, 245, ${borderAlpha})`;
+      ctx.lineWidth = isPaused ? 4 : 3;
+      ctx.strokeRect(2, 2, w - 4, h - 4);
+
+      if (isPaused) {
+        ctx.fillStyle = 'rgba(6, 13, 22, 0.22)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      const pillText = isPaused
+        ? '⏸ PAUSED · [SPACE] RESUME · ZOOM, MAP [M] & TARGET [T] ACTIVE'
+        : '⏱ SLOW-MO · 0.25× PRECISION TIME (HOLD SHIFT)';
+      ctx.font = '700 11px "Cascadia Code", monospace';
+      const pillW = Math.min(w - 32, Math.max(260, ctx.measureText(pillText).width + 32));
+      const pillX = (w - pillW) * 0.5;
+      const pillY = this.sim.impactFocus ? 44 : 14;
+
+      ctx.fillStyle = 'rgba(10, 18, 28, 0.9)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.textAlign = 'center';
+      ctx.fillText(pillText, w * 0.5, pillY + 17);
+      ctx.textAlign = 'left';
+      ctx.restore();
+    }
   }
 
   private drawAutonomousCrafts(
