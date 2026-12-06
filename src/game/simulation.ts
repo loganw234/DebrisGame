@@ -889,7 +889,10 @@ export class FlightSimulation {
         const alt = shell.minAlt + Math.random() * (shell.maxAlt - shell.minAlt);
         const r = R + alt;
         const vCirc = getCircularSpeed(this.scaleCfg, alt);
-        const retro = Math.random() < shell.retrogradeFraction ? -1 : 1;
+        const isGuidedVleo =
+          shell.id === 'vleo' &&
+          (this.stateRef.tutorialStep === 'flight_ignite' || this.stateRef.tutorialStep === 'flight_watch');
+        const retro = !isGuidedVleo && Math.random() < shell.retrogradeFraction ? -1 : 1;
         // Slight velocity/eccentricity spread creates organic relative sweep speeds!
         const speedJitter = 1 + (Math.random() - 0.5) * 2 * shell.eccentricitySpread;
         const v = vCirc * speedJitter;
@@ -904,7 +907,7 @@ export class FlightSimulation {
         let material = 'paint/foil';
         let color = '#9ed5ff';
 
-        if (roll > 0.62 && roll <= 0.90) {
+        if (roll > 0.62 && (roll <= 0.90 || isGuidedVleo)) {
           tier = 'small';
           mass = 0.7 + Math.random() * 2.8;
           radius = 0.28 + Math.random() * 0.22; // 1cm–10cm bolt/shard

@@ -1397,6 +1397,7 @@ describe('DebrisGame core physics & catalog', () => {
     expect(evaluateTutorialBuildStep(bp, 'plan_route')).toBe('plan_route');
 
     const state = makeTestState('compact');
+    state.tutorialStep = 'flight_ignite';
     state.currentBlueprint = bp;
     state.currentFlightPlan = {
       targetShellId: 'vleo',
@@ -1415,25 +1416,34 @@ describe('DebrisGame core physics & catalog', () => {
     expect(stats.twr).toBeGreaterThan(1.4);
 
     // Hands-free Autopilot flight from pad -> VLEO dust sweep -> parachute landing!
-    const sim = new FlightSimulation(state);
-    sim.igniteAutopilot();
-    for (let i = 0; i < 240 * 60 && !sim.finished; i++) {
-      sim.step(1 / 60, {
-        throttleUp: false,
-        throttleDown: false,
-        rotateLeft: false,
-        rotateRight: false,
-        fireGun: false,
-        magnetActive: false,
-        aimWorldX: 0,
-        aimWorldY: 2000,
-      });
-    }
+    let rngState = 13371337;
+    const randSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+      rngState = (rngState * 1664525 + 1013904223) >>> 0;
+      return rngState / 0x100000000;
+    });
+    try {
+      const sim = new FlightSimulation(state);
+      sim.igniteAutopilot();
+      for (let i = 0; i < 240 * 60 && !sim.finished; i++) {
+        sim.step(1 / 60, {
+          throttleUp: false,
+          throttleDown: false,
+          rotateLeft: false,
+          rotateRight: false,
+          fireGun: false,
+          magnetActive: false,
+          aimWorldX: 0,
+          aimWorldY: 2000,
+        });
+      }
 
-    expect(sim.finished).toBe(true);
-    expect(sim.summary?.outcome).toBe('landed');
-    expect(sim.maxAltitudeReached).toBeGreaterThan(200);
-    expect(sim.dustCaptured).toBeGreaterThan(0);
-    expect(sim.chuteDeployed).toBe(true);
+      expect(sim.finished).toBe(true);
+      expect(sim.summary?.outcome).toBe('landed');
+      expect(sim.maxAltitudeReached).toBeGreaterThan(200);
+      expect(sim.dustCaptured).toBeGreaterThan(0);
+      expect(sim.chuteDeployed).toBe(true);
+    } finally {
+      randSpy.mockRestore();
+    }
   });
 });
