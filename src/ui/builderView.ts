@@ -14,6 +14,8 @@ import {
 import {
   createBootstrapBlueprint,
   createStarterScoopBlueprint,
+  getUnlockedPassives,
+  PART_GROUPS,
   PARTS,
 } from '../game/parts';
 import {
@@ -74,6 +76,9 @@ export class BuilderView {
   private ctx!: CanvasRenderingContext2D;
 
   private activeTab: 'rocket' | 'collector' | 'freeform' = 'rocket';
+  private openPartGroups = new Set<string>(
+    PART_GROUPS.filter((g) => g.defaultOpen).map((g) => g.id)
+  );
   private tool: BuilderTool = { kind: 'select' };
   private partRotation = 0;
   private panelMaterial: PanelMaterialId = 'cork';
@@ -396,29 +401,38 @@ export class BuilderView {
       return;
     }
 
-    const rocketParts = Object.values(PARTS).filter((p) => p.set === 'rocket');
-    const collectorParts = Object.values(PARTS).filter((p) => p.set === 'collector');
+    const passives = getUnlockedPassives(this.state.unlockedTechIds);
 
-    const renderPartCard = (p: (typeof rocketParts)[number]) => {
+    const renderPartCard = (p: (typeof PARTS)[string]) => {
       const unlocked = this.isTechUnlocked(p.unlockTechId);
       const selected = this.tool.kind === 'part' && this.tool.defId === p.id;
+      const effectiveCost =
+        p.id === 'cork_bumper' ? Math.round(p.cost * passives.corkCostMul) : p.cost;
       const tag = p.fuelCapacity
-        ? `Fuel ${p.fuelCapacity}kg · $${p.cost}`
+        ? `Fuel ${p.fuelCapacity}kg · $${effectiveCost}`
         : p.thrust
-          ? `Thrust ${(p.thrust / 1000).toFixed(0)}kN · Isp ${p.isp} · $${p.cost}`
-          : p.magClampCapacity
-            ? `Clamps ${p.magClampCapacity} large obj · $${p.cost}`
-            : p.dragSailCharges
-              ? `${p.dragSailCharges} Drag-Sails [V] · $${p.cost}`
-              : p.ammoCapacity
-                ? `${p.ammoCapacity} rds · ${p.pdRange ?? 58}m PD · $${p.cost}`
-                : p.chuteDrag
-                  ? `Chute drag ${p.chuteDrag} · $${p.cost}`
-                  : p.rcsTorque && p.category === 'rcs'
-                    ? `Torque ${(p.rcsTorque / 1000).toFixed(1)}k · $${p.cost}`
-                    : p.captureMaterial
-                      ? `Capture (${p.captureMaterial}) · $${p.cost}`
-                      : `HP ${p.hp} · ${p.mass}kg · $${p.cost}`;
+          ? `Thrust ${(p.thrust / 1000).toFixed(0)}kN · Isp ${p.isp} · $${effectiveCost}`
+          : p.grappleRange
+            ? `${p.grappleRange}m Tether Winch [RMB/E] · $${effectiveCost}`
+            : p.laserRange
+              ? `${p.laserRange}m Laser (0 Ammo) · $${effectiveCost}`
+              : p.netCharges
+                ? `${p.netCharges} Capture Nets [N] · $${effectiveCost}`
+                : p.heatShieldFactor
+                  ? `-${Math.round((1 - p.heatShieldFactor) * 100)}% Re-Entry Heat · $${effectiveCost}`
+                  : p.magClampCapacity
+                    ? `Clamps ${p.magClampCapacity} large obj · $${effectiveCost}`
+                    : p.dragSailCharges
+                      ? `${p.dragSailCharges} Drag-Sails [V] · $${effectiveCost}`
+                      : p.ammoCapacity
+                        ? `${p.ammoCapacity} rds · ${p.pdRange ?? 58}m PD · $${effectiveCost}`
+                        : p.chuteDrag
+                          ? `Chute drag ${p.chuteDrag} · $${effectiveCost}`
+                          : p.rcsTorque && p.category === 'rcs'
+                            ? `Torque ${(p.rcsTorque / 1000).toFixed(1)}k · $${effectiveCost}`
+                            : p.captureMaterial
+                              ? `Capture (${p.captureMaterial}) · $${effectiveCost}`
+                              : `HP ${p.hp} · ${p.mass}kg · $${effectiveCost}`;
       return `
         <div class="part-card ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-part="${p.id}">
           <div class="part-thumb">${getPartSvgMarkup(p.id)}</div>
@@ -434,11 +448,47 @@ export class BuilderView {
       `;
     };
 
+    const renderGroupedParts = (setName: 'rocket' | 'collector'): string => {
+      const groups = PART_GROUPS.filter((g) => g.set === setName);
+      // Ensure whichever group holds the currently selected part is expanded
+      if (this.tool.kind === 'part') {
+        const owner = groups.find((g) => g.partIds.includes((this.tool as { kind: 'part'; defId: string }).defId));
+        if (owner) this.openPartGroups.add(owner.id);
+      }
+      return `
+        <div class="part-groups">
+          ${groups
+            .map((g) => {
+              const items = g.partIds.map((id) => PARTS[id]).filter(Boolean);
+              const unlockedCount = items.filter((p) => this.isTechUnlocked(p.unlockTechId)).length;
+              const isOpen = this.openPartGroups.has(g.id);
+              const hasSelected =
+                this.tool.kind === 'part' && g.partIds.includes(this.tool.defId);
+              return `
+                <div class="part-group ${isOpen ? 'open' : ''} ${hasSelected ? 'has-selected' : ''}">
+                  <button class="part-group-hdr" type="button" data-toggle-group="${g.id}">
+                    <span class="part-group-chevron">${isOpen ? '▾' : '▸'}</span>
+                    <span class="part-group-title">${g.label}</span>
+                    <span class="part-group-count mono">${unlockedCount}/${items.length}</span>
+                  </button>
+                  ${
+                    isOpen
+                      ? `<div class="part-group-body"><div class="part-list">${items.map(renderPartCard).join('')}</div></div>`
+                      : ''
+                  }
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    };
+
     let bodyHtml = '';
     if (this.activeTab === 'rocket') {
-      bodyHtml = `<div class="part-list">${rocketParts.map(renderPartCard).join('')}</div>`;
+      bodyHtml = renderGroupedParts('rocket');
     } else if (this.activeTab === 'collector') {
-      bodyHtml = `<div class="part-list">${collectorParts.map(renderPartCard).join('')}</div>`;
+      bodyHtml = renderGroupedParts('collector');
     } else {
       const matCards = Object.values(PANEL_MATERIALS)
         .map((m) => {
@@ -518,6 +568,18 @@ export class BuilderView {
       });
     });
 
+    el.querySelectorAll('[data-toggle-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gid = btn.getAttribute('data-toggle-group')!;
+        if (this.openPartGroups.has(gid)) {
+          this.openPartGroups.delete(gid);
+        } else {
+          this.openPartGroups.add(gid);
+        }
+        this.renderLeftSidebar();
+      });
+    });
+
     el.querySelectorAll('[data-part]').forEach((card) => {
       card.addEventListener('click', () => {
         const id = card.getAttribute('data-part')!;
@@ -591,7 +653,7 @@ export class BuilderView {
   private renderRightSidebar(): void {
     const el = this.root.querySelector('#builder-right') as HTMLElement;
     const bp = this.state.currentBlueprint;
-    const stats = computeCraftStats(bp, this.state.scaleConfig);
+    const stats = computeCraftStats(bp, this.state.scaleConfig, this.state.unlockedTechIds);
 
     if (this.isGuidedBuild()) {
       const ready = this.state.tutorialStep === 'launch_ready';

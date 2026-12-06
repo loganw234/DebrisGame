@@ -80,6 +80,7 @@ export class FlightView {
   private elPdBtn!: HTMLButtonElement;
   private elClampBtn!: HTMLButtonElement;
   private elSailBtn!: HTMLButtonElement;
+  private elNetBtn!: HTMLButtonElement;
   private elGuidanceBadge!: HTMLElement;
   private elAutoLaunchBanner!: HTMLElement;
   private elThrottleFill!: HTMLElement;
@@ -232,13 +233,14 @@ export class FlightView {
                 <button class="btn" id="btn-stage">${isAdv ? 'Next Stage [Space]' : 'Deploy Chute [P]'}</button>
                 <button class="btn amber" id="btn-clamps" style="display:none;">Release Clamps [J]</button>
                 <button class="btn amber" id="btn-sail" style="display:none;">Drag-Sail [V]</button>
+                <button class="btn primary" id="btn-net" style="display:none;">Net [N]</button>
                 <button class="btn danger" id="btn-abort">End / Stranded</button>
               </div>
               <div class="controls-hint" id="hud-controls-hint">
                 ${
                   guided
                     ? `<span class="kbd">G</span> Autopilot · <span class="kbd">.</span> Speed Up (Warp) · <span class="kbd">M</span> Planet Map · Sit back &amp; enjoy your first launch!`
-                    : `<span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">T</span> Lock Target · <span class="kbd">RMB/E</span> Tractor · <span class="kbd">J</span> Clamps · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp`
+                    : `<span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">T</span> Lock · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp`
                 }
               </div>
             </div>
@@ -274,6 +276,7 @@ export class FlightView {
     this.elPdBtn = this.root.querySelector('#btn-pd') as HTMLButtonElement;
     this.elClampBtn = this.root.querySelector('#btn-clamps') as HTMLButtonElement;
     this.elSailBtn = this.root.querySelector('#btn-sail') as HTMLButtonElement;
+    this.elNetBtn = this.root.querySelector('#btn-net') as HTMLButtonElement;
     this.elGuidanceBadge = this.root.querySelector('#hud-guidance-badge')!;
     this.elAutoLaunchBanner = this.root.querySelector('#hud-autolaunch-banner')!;
     this.elThrottleFill = this.root.querySelector('#hud-thr-fill')!;
@@ -332,6 +335,7 @@ export class FlightView {
     else if (k === 'c') this.sim.toggleAutoDefense();
     else if (k === 'j') this.sim.releaseMagClamps();
     else if (k === 'v') this.sim.deployDragSail();
+    else if (k === 'n') this.sim.deployCaptureNet();
     else if (k === 'p') this.sim.triggerChute();
     else if (k === ' ') {
       e.preventDefault();
@@ -372,7 +376,12 @@ export class FlightView {
       this.mouseScreenY = e.clientY - rect.top;
       if (e.button === 0) {
         // Click directly on a tracked/catalog/conjunction object on Map (or Shift-click anywhere) to lock rendezvous target!
-        if (this.camMode === 'map' || e.shiftKey || !this.sim.fixtures.some((f) => !f.meta.broken && f.meta.defId === 'kinetic_gun')) {
+        const hasManualWeapon = this.sim.fixtures.some(
+          (f) =>
+            !f.meta.broken &&
+            (f.meta.defId === 'kinetic_gun' || f.meta.defId === 'pd_rotary' || f.meta.defId === 'laser_nudger')
+        );
+        if (this.camMode === 'map' || e.shiftKey || !hasManualWeapon) {
           if (this.tryPickTargetAtScreen(this.mouseScreenX, this.mouseScreenY)) {
             return;
           }
@@ -399,6 +408,7 @@ export class FlightView {
     this.elPdBtn.addEventListener('click', () => this.sim.toggleAutoDefense());
     this.elClampBtn.addEventListener('click', () => this.sim.releaseMagClamps());
     this.elSailBtn.addEventListener('click', () => this.sim.deployDragSail());
+    this.elNetBtn.addEventListener('click', () => this.sim.deployCaptureNet());
     this.root.querySelector('#btn-cam-close')!.addEventListener('click', () => this.setCameraMode('close'));
     this.root.querySelector('#btn-cam-sweep')!.addEventListener('click', () => this.setCameraMode('sweep'));
     this.root.querySelector('#btn-cam-map')!.addEventListener('click', () => this.setCameraMode('map'));
@@ -572,6 +582,7 @@ export class FlightView {
         rotateRight: this.keys.has('d') || this.keys.has('arrowright'),
         fireGun: this.mouseDownLeft && this.camMode !== 'map',
         magnetActive: this.mouseDownRight || this.keys.has('e'),
+        grappleActive: this.keys.has('e'),
         aimWorldX: aim.x,
         aimWorldY: aim.y,
       };
@@ -759,6 +770,12 @@ export class FlightView {
     } else {
       this.elSailBtn.style.display = 'none';
     }
+    if (this.sim.maxNetCharges > 0) {
+      this.elNetBtn.style.display = 'inline-block';
+      this.elNetBtn.disabled = this.sim.netCharges <= 0;
+    } else {
+      this.elNetBtn.style.display = 'none';
+    }
 
     if (this.sim.predictedLandingZone) {
       this.elPredZone.textContent = this.sim.predictedLandingZone.name;
@@ -870,6 +887,9 @@ export class FlightView {
     }
     if (this.sim.maxDragSailCharges > 0) {
       this.elSailBtn.innerHTML = `${UI_ICONS.sail}<span>Sail (${this.sim.dragSailCharges}) [V]</span>`;
+    }
+    if (this.sim.maxNetCharges > 0) {
+      this.elNetBtn.innerHTML = `${UI_ICONS.net}<span>Net (${this.sim.netCharges}) [N]</span>`;
     }
 
     const phaseLabels: Record<typeof this.sim.guidancePhase, { text: string; cls: string }> = {
@@ -1153,7 +1173,9 @@ export class FlightView {
           colorSpeedOverride
         );
         const sizePx = Math.max(7, d.radius * 2 * ppm);
-        if (ppm > 3.5) {
+        const isCurated = d.catalog.origin === 'historical' || d.catalog.origin === 'comical';
+        const relicDetailPpm = isCurated ? 3.5 / this.sim.passives.radarRelicRangeMul : 3.5;
+        if (ppm > relicDetailPpm) {
           ctx.save();
           ctx.translate(sx, sy);
           ctx.rotate(-d.angle);
@@ -1166,7 +1188,6 @@ export class FlightView {
           }
           ctx.restore();
           // Catalog ID tag (highlight curated Museum-worthy historical & comical artifacts with ★!)
-          const isCurated = d.catalog.origin === 'historical' || d.catalog.origin === 'comical';
           ctx.font = isCurated ? 'bold 10px "Cascadia Code", monospace' : '10px "Cascadia Code", monospace';
           ctx.fillStyle =
             d.tier === 'player'
@@ -1177,9 +1198,57 @@ export class FlightView {
                   ? '#f5d073'
                   : '#c8b2ff';
           ctx.fillText(`${isCurated ? '★ ' : ''}${d.catalog.catalogId}`, sx + sizePx * 0.5 + 4, sy - 2);
-          if (ppm > 10) {
+          if (ppm > 10 / this.sim.passives.radarRelicRangeMul) {
             ctx.fillStyle = isCurated ? '#cde4f7' : '#7f9db8';
             ctx.fillText(isCurated ? d.catalog.name : d.catalog.category, sx + sizePx * 0.5 + 4, sy + 9);
+          }
+          // Weighted Kevlar Capture Net overlay (spin-arrested & tethered for clean recovery!)
+          if (d.netted) {
+            const netR = Math.max(12, sizePx * 0.78);
+            ctx.save();
+            ctx.translate(sx, sy);
+            ctx.fillStyle = 'rgba(60, 227, 150, 0.14)';
+            ctx.strokeStyle = '#3ce396';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.arc(0, 0, netR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            // Crisscross Kevlar diamond mesh
+            ctx.strokeStyle = 'rgba(130, 250, 195, 0.65)';
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.moveTo(-netR * 0.7, -netR * 0.7);
+            ctx.lineTo(netR * 0.7, netR * 0.7);
+            ctx.moveTo(netR * 0.7, -netR * 0.7);
+            ctx.lineTo(-netR * 0.7, netR * 0.7);
+            ctx.moveTo(-netR, 0);
+            ctx.lineTo(netR, 0);
+            ctx.moveTo(0, -netR);
+            ctx.lineTo(0, netR);
+            ctx.stroke();
+            // Four amber corner tether weights
+            ctx.fillStyle = '#f5b942';
+            for (let k = 0; k < 4; k++) {
+              const a = (k * Math.PI) / 2 + Math.PI / 4;
+              ctx.beginPath();
+              ctx.arc(Math.cos(a) * netR, Math.sin(a) * netR, 2.3, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
+          } else if (this.sim.netCharges > 0 && distToCraft <= 48 && !d.dragSailDeployed) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(60, 227, 150, 0.72)';
+            ctx.setLineDash([4, 3]);
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.arc(sx, sy, sizePx * 0.65 + 9, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = '9.5px "Cascadia Code", monospace';
+            ctx.fillStyle = '#3ce396';
+            ctx.fillText('[N] NET', sx - 20, sy + sizePx * 0.65 + 19);
+            ctx.restore();
           }
           // Deployed orange kite Drag-Sail schematic overlay
           if (d.dragSailDeployed) {
@@ -1235,6 +1304,19 @@ export class FlightView {
           color: d.color,
           ejected: d.ejectedCreditGiven,
         });
+        if (d.netted && ppm > 3.5) {
+          const netR = Math.max(9, rPx * 1.55);
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.fillStyle = 'rgba(60, 227, 150, 0.14)';
+          ctx.strokeStyle = '#3ce396';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, netR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
 
@@ -1360,6 +1442,120 @@ export class FlightView {
           ctx.beginPath();
           ctx.arc(ex, ey, Math.max(12, 14 * ppm * 0.35), 0, Math.PI * 2);
           ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Mechanical Cable Harpoon / Tether Winch rendering (steel cable, tension glow & 3-prong claw!)
+      if (this.sim.grappleState) {
+        const g = this.sim.grappleState;
+        const mSX = toSX(g.mountWorldX);
+        const mSY = toSY(g.mountWorldY);
+        const hSX = toSX(g.headX);
+        const hSY = toSY(g.headY);
+        const tension = Math.max(0, Math.min(1.2, g.tensionRatio));
+        const cableColor =
+          tension > 0.78 ? '#ff5c6c' : tension > 0.45 ? '#f5b942' : '#d2e4f7';
+
+        ctx.save();
+        // Steel tether line (slight slack wave when shooting/retracting, razor taut when pulling!)
+        ctx.strokeStyle = cableColor;
+        ctx.lineWidth = tension > 0.7 ? 2.4 : 1.8;
+        ctx.beginPath();
+        ctx.moveTo(mSX, mSY);
+        if (g.phase === 'latched' && tension > 0.15) {
+          ctx.lineTo(hSX, hSY);
+        } else {
+          const midX = (mSX + hSX) * 0.5;
+          const midY = (mSY + hSY) * 0.5;
+          const dx = hSX - mSX;
+          const dy = hSY - mSY;
+          const len = Math.max(1, Math.hypot(dx, dy));
+          const sag = Math.sin(this.animSec * 22) * Math.min(8, len * 0.06);
+          ctx.quadraticCurveTo(midX + (-dy / len) * sag, midY + (dx / len) * sag, hSX, hSY);
+        }
+        ctx.stroke();
+
+        // Articulated 3-prong mechanical steel claw at harpoon tip
+        const clawAng = Math.atan2(hSY - mSY, hSX - mSX);
+        ctx.translate(hSX, hSY);
+        ctx.rotate(clawAng);
+        ctx.strokeStyle = g.phase === 'latched' ? '#7ce8ff' : '#e6f2ff';
+        ctx.fillStyle = '#20364c';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // Three grappling jaws
+        const spread = g.phase === 'latched' ? 0.52 : 0.78;
+        for (const sign of [-1, 0, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(2, 0);
+          ctx.lineTo(9, sign * 7 * spread);
+          ctx.lineTo(6.5, sign * 9.5 * spread);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Tension & status callout near cable midpoint
+        const midX = (mSX + hSX) * 0.5;
+        const midY = (mSY + hSY) * 0.5 - 8;
+        ctx.save();
+        ctx.font = 'bold 9.5px "Cascadia Code", monospace';
+        ctx.fillStyle = cableColor;
+        const label =
+          g.phase === 'latched'
+            ? tension > 0.78
+              ? `⚠ TENSION ${Math.round(tension * 100)}%`
+              : `REELING · ${Math.round(tension * 100)}%`
+            : g.phase === 'shooting'
+              ? 'HARPOON'
+              : 'RETRACTING';
+        ctx.fillText(label, midX - 28, midY);
+        ctx.restore();
+      }
+
+      // Zero-Ammo Laser Ablation Beam rendering
+      if (this.sim.laserBeam) {
+        const lb = this.sim.laserBeam;
+        const fSX = toSX(lb.fromX);
+        const fSY = toSY(lb.fromY);
+        const tSX = toSX(lb.toX);
+        const tSY = toSY(lb.toY);
+        ctx.save();
+        // Outer violet optical halo
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.32)';
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.moveTo(fSX, fSY);
+        ctx.lineTo(tSX, tSY);
+        ctx.stroke();
+        // Bright cyan-violet laser core
+        ctx.strokeStyle = '#f0abfc';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(fSX, fSY);
+        ctx.lineTo(tSX, tSY);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(fSX, fSY);
+        ctx.lineTo(tSX, tSY);
+        ctx.stroke();
+
+        // Thermal ablation plasma flare on target contact!
+        if (lb.hitting) {
+          const pulse = 6 + Math.sin(this.animSec * 45) * 2.5;
+          const grad = ctx.createRadialGradient(tSX, tSY, 1, tSX, tSY, pulse * 2.2);
+          grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+          grad.addColorStop(0.4, 'rgba(232, 121, 249, 0.72)');
+          grad.addColorStop(1, 'rgba(192, 132, 252, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(tSX, tSY, pulse * 2.2, 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
       }

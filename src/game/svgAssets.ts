@@ -193,6 +193,46 @@ const PART_SVG_INNER: Record<string, string> = {
     <circle cx="50" cy="50" r="11" fill="#0b1622" stroke="#38d9f5" stroke-width="2.8"/>
     <circle cx="50" cy="50" r="3.5" fill="#38d9f5"/>
   `,
+  grapple_winch: `
+    <rect x="20" y="54" width="60" height="36" rx="5" fill="#182a3c" stroke="#9ec5e6" stroke-width="3.2"/>
+    <rect x="30" y="60" width="40" height="24" rx="3" fill="#0f1d2b" stroke="#f5b942" stroke-width="2.2"/>
+    <line x1="34" y1="67" x2="66" y2="67" stroke="#f5b942" stroke-width="1.8" stroke-dasharray="4,2"/>
+    <line x1="34" y1="75" x2="66" y2="75" stroke="#f5b942" stroke-width="1.8" stroke-dasharray="4,2"/>
+    <line x1="50" y1="54" x2="50" y2="30" stroke="#cde2f5" stroke-width="3"/>
+    <path d="M50,30 L28,16 L36,8 M50,30 L72,16 L64,8 M50,30 L50,10" fill="none" stroke="#f5b942" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="50" cy="30" r="5" fill="#38d9f5"/>
+  `,
+  laser_nudger: `
+    <rect x="22" y="48" width="56" height="42" rx="5" fill="#152438" stroke="#38d9f5" stroke-width="3"/>
+    <path d="M32,48 L38,20 L62,20 L68,48 Z" fill="#1b1838" stroke="#b191ff" stroke-width="3"/>
+    <line x1="35" y1="34" x2="65" y2="34" stroke="#38d9f5" stroke-width="2.4"/>
+    <ellipse cx="50" cy="20" rx="11" ry="4.5" fill="#38d9f5" stroke="#ffffff" stroke-width="2"/>
+    <circle cx="50" cy="68" r="9" fill="#0c1724" stroke="#b191ff" stroke-width="2.4"/>
+    <circle cx="50" cy="68" r="4" fill="#38d9f5"/>
+  `,
+  net_launcher: `
+    <rect x="14" y="40" width="72" height="50" rx="6" fill="#172838" stroke="#3ce396" stroke-width="3.2"/>
+    <polygon points="50,12 80,38 50,64 20,38" fill="rgba(60,227,150,0.18)" stroke="#3ce396" stroke-width="2.4" stroke-dasharray="5,3"/>
+    <path d="M35,25 L65,51 M65,25 L35,51" stroke="#3ce396" stroke-width="1.5" stroke-opacity="0.75"/>
+    <circle cx="50" cy="12" r="5" fill="#f5b942" stroke="#102030" stroke-width="1.5"/>
+    <circle cx="80" cy="38" r="5" fill="#f5b942" stroke="#102030" stroke-width="1.5"/>
+    <circle cx="20" cy="38" r="5" fill="#f5b942" stroke="#102030" stroke-width="1.5"/>
+    <circle cx="50" cy="76" r="4.5" fill="#38d9f5"/>
+  `,
+  heat_shield: `
+    <path d="M6,58 Q50,16 94,58 L88,78 Q50,52 12,78 Z" fill="#3b2517" stroke="#ff9b6a" stroke-width="3.6" stroke-linejoin="round"/>
+    <path d="M16,60 Q50,28 84,60" fill="none" stroke="#f5b942" stroke-width="2.4" stroke-dasharray="8,5"/>
+    <rect x="30" y="64" width="40" height="16" rx="3" fill="#182738" stroke="#9ec5e6" stroke-width="2.4"/>
+    <line x1="50" y1="36" x2="50" y2="62" stroke="#ff9b6a" stroke-width="2" stroke-opacity="0.7"/>
+  `,
+  engine_ion: `
+    <rect x="24" y="10" width="52" height="32" rx="4" fill="#16233a" stroke="#b191ff" stroke-width="3"/>
+    <path d="M22,42 L78,42 L84,74 L16,74 Z" fill="#121830" stroke="#38d9f5" stroke-width="3"/>
+    <ellipse cx="50" cy="76" rx="30" ry="9" fill="rgba(56,217,245,0.28)" stroke="#b191ff" stroke-width="2.8"/>
+    <line x1="28" y1="54" x2="72" y2="54" stroke="#38d9f5" stroke-width="2" stroke-dasharray="4,3"/>
+    <line x1="24" y1="64" x2="76" y2="64" stroke="#b191ff" stroke-width="2" stroke-dasharray="4,3"/>
+    <circle cx="50" cy="26" r="6" fill="#38d9f5"/>
+  `,
 };
 
 const DEBRIS_SVG_INNER: Record<CatalogEntry['shape'], string> = {
@@ -355,6 +395,9 @@ export const UI_ICONS = {
   shield: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 2.5 16.5 5v4.5c0 4-2.8 6.8-6.5 8-3.7-1.2-6.5-4-6.5-8V5L10 2.5Z"/></svg>`,
   clamp: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 14V7l3-2M15 14V7l-3-2M4 14h12v2.5H4Z"/></svg>`,
   sail: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><polygon points="10,2.5 17,10 10,17.5 3,10"/><path d="M10 2.5v15M3 10h14"/></svg>`,
+  grapple: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 17V7M10 7 5.5 3.5M10 7l4.5-3.5M10 7V2.5"/><circle cx="10" cy="15" r="2.2"/></svg>`,
+  net: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="10,2.5 17.5,10 10,17.5 2.5,10"/><path d="M6.5 6.5 13.5 13.5M13.5 6.5 6.5 13.5"/></svg>`,
+  laser: `<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 15 11 7"/><circle cx="14.5" cy="5.5" r="2.5"/><path d="M14.5 2v1M18 5.5h-1M14.5 9V8"/></svg>`,
 };
 
 /**

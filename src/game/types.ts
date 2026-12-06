@@ -57,9 +57,14 @@ export interface PartDefinition {
   rcsTorque?: number; // N*m
   chuteDrag?: number;
   ammoCapacity?: number;
-  toolType?: 'gun' | 'magnet' | 'net' | 'dragsail';
+  toolType?: 'gun' | 'magnet' | 'grapple' | 'laser' | 'net' | 'dragsail';
   pdRange?: number; // point-defense intercept range (m)
   pdCooldown?: number; // seconds between shots
+  grappleRange?: number; // mechanical cable harpoon reach (m)
+  grappleMaxTension?: number; // cable break threshold
+  laserRange?: number; // thermal ablation beam reach (m)
+  netCharges?: number; // weighted Kevlar capture net canisters
+  heatShieldFactor?: number; // thermal heating multiplier when mounted (e.g. 0.25 = -75% heat)
   magClampCapacity?: number; // number of large cataloged/medium objects that can affix to this block
   dragSailCharges?: number; // deployable drag-sail de-orbit kits
   captureMaterial?: PanelMaterialId;
@@ -277,15 +282,19 @@ export interface RecoveredCatalogRecord {
 
 export interface TechNode {
   id: string;
-  tier: 0 | 1 | 2 | 3;
-  col: number; // tree column (0 = root, 1..3 = tiers)
-  row: number; // tree row (0..2)
+  tier: 0 | 1 | 2 | 3 | 4 | 5;
+  col: number; // tree column (0 = root, 1..5 = tiers)
+  row: number; // branch lane row (0 = capture, 1 = materials, 2 = propulsion, 3 = defense/fleet)
+  branch: 'core' | 'capture' | 'materials' | 'propulsion' | 'fleet';
   requires: string[]; // prerequisite tech node IDs
   name: string;
   description: string;
   researchCost: number;
   cashCost: number;
   unlocksSummary: string;
+  passiveSummary?: string;
+  fieldGoalLabel?: string;
+  fieldGoalDiscount?: number; // fraction RP discount (e.g. 0.25 = -25% RP)
   previewPartIds: string[];
 }
 
@@ -378,6 +387,8 @@ export interface MissionSummary {
   targetShellId: string;
   corkWornAway: boolean;
   conjunctionsPrevented: number;
+  grappleCatches?: number;
+  thermalWarningSurvived?: boolean;
   moonDiscoveredNow: boolean;
   ringCleanupGained: Record<string, number>;
   snapshotDataUrl?: string;
@@ -403,6 +414,7 @@ export interface GameState {
   research: number;
   missionCount: number;
   unlockedTechIds: string[];
+  fieldMilestones?: string[]; // earned field-data research goals (unlocks RP discounts!)
   recoveredCatalog: RecoveredCatalogRecord[];
   persistentPlayerDebris: PersistentOrbitDebris[];
   contracts: ActiveContract[];

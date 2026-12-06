@@ -31,8 +31,12 @@ import {
 import {
   createBootstrapBlueprint,
   createStarterScoopBlueprint,
+  getEffectiveTechResearchCost,
   getMissingTechPrereqs,
+  getUnlockedPassives,
+  isTechFieldGoalMet,
   isTechResearchable,
+  PART_GROUPS,
   PARTS,
   TECH_TREE,
 } from './parts';
@@ -1118,25 +1122,69 @@ describe('DebrisGame core physics & catalog', () => {
     expect(sim.summary?.catalogExited.some((c) => c.catalogId === 'OBJ-01390')).toBe(true);
   });
 
-  it('enforces linked tech tree prerequisites from starter root through Tier 3 capstones', () => {
+  it('enforces linked 19-node tech tree prerequisites, Field-Data RP discounts, passives, and complete Builder part groups', () => {
+    expect(TECH_TREE.length).toBe(19);
+    // Verify every node occupies a unique (col, row) grid coordinate
+    const coords = new Set(TECH_TREE.map((t) => `${t.col},${t.row}`));
+    expect(coords.size).toBe(TECH_TREE.length);
+
+    const corkPlus = TECH_TREE.find((t) => t.id === 'tech_cork_plus')!;
+    const grapple = TECH_TREE.find((t) => t.id === 'tech_grapple')!;
     const aerogel = TECH_TREE.find((t) => t.id === 'tech_aerogel')!;
     const whipple = TECH_TREE.find((t) => t.id === 'tech_whipple')!;
     const defense = TECH_TREE.find((t) => t.id === 'tech_defense')!;
     const autopilot = TECH_TREE.find((t) => t.id === 'tech_autopilot')!;
+    const heavyLift = TECH_TREE.find((t) => t.id === 'tech_heavy_lift')!;
 
     // Tier 1 branches off starter root -> immediately researchable
-    expect(isTechResearchable(aerogel, [])).toBe(true);
-    // Tier 2 Whipple requires Aerogel first
-    expect(isTechResearchable(whipple, [])).toBe(false);
-    expect(getMissingTechPrereqs(whipple, []).map((m) => m.id)).toEqual(['tech_aerogel']);
-    expect(isTechResearchable(whipple, ['tech_aerogel'])).toBe(true);
+    expect(isTechResearchable(corkPlus, [])).toBe(true);
+    expect(isTechResearchable(grapple, [])).toBe(true);
 
-    // Tier 3 Autonomous Fleet requires BOTH Whipple AND Defense
-    expect(isTechResearchable(autopilot, ['tech_aerogel', 'tech_whipple'])).toBe(false);
-    expect(getMissingTechPrereqs(autopilot, ['tech_aerogel', 'tech_whipple']).map((m) => m.id)).toEqual([
-      defense.id,
-    ]);
-    expect(isTechResearchable(autopilot, ['tech_aerogel', 'tech_whipple', 'tech_magnet', 'tech_defense'])).toBe(true);
+    // Tier 2 Aerogel requires Reinforced Cork first; Tier 3 Whipple requires Aerogel
+    expect(isTechResearchable(aerogel, [])).toBe(false);
+    expect(getMissingTechPrereqs(aerogel, []).map((m) => m.id)).toEqual(['tech_cork_plus']);
+    expect(isTechResearchable(aerogel, ['tech_cork_plus'])).toBe(true);
+    expect(isTechResearchable(whipple, ['tech_cork_plus', 'tech_aerogel'])).toBe(true);
+
+    // Tier 4 Autonomous Fleet requires BOTH Whipple AND Defense
+    expect(isTechResearchable(autopilot, ['tech_cork_plus', 'tech_aerogel', 'tech_whipple'])).toBe(false);
+    expect(
+      getMissingTechPrereqs(autopilot, ['tech_cork_plus', 'tech_aerogel', 'tech_whipple']).map((m) => m.id)
+    ).toEqual([defense.id]);
+    expect(
+      isTechResearchable(autopilot, ['tech_cork_plus', 'tech_aerogel', 'tech_whipple', 'tech_defense'])
+    ).toBe(true);
+
+    // Tier 5 Heavy Lift requires Heat Shield + Ion Propulsion
+    expect(getMissingTechPrereqs(heavyLift, []).map((m) => m.id)).toEqual(['tech_heatshield', 'tech_ion']);
+
+    // Field-Data Research Goals discount effective RP cost when earned
+    const state = makeTestState('compact');
+    expect(isTechFieldGoalMet('tech_cork_plus', state)).toBe(false);
+    expect(getEffectiveTechResearchCost(corkPlus, state)).toBe(corkPlus.researchCost);
+    state.fieldMilestones = ['cork_worn', 'grapple_catch'];
+    expect(isTechFieldGoalMet('tech_cork_plus', state)).toBe(true);
+    expect(getEffectiveTechResearchCost(corkPlus, state)).toBeLessThan(corkPlus.researchCost);
+
+    // Passive upgrades scale properly & Cork cost discount reflects in computeCraftStats
+    const passives = getUnlockedPassives(['tech_cork_plus', 'tech_ion', 'tech_fleet_ops']);
+    expect(passives.corkWearMul).toBeLessThan(1);
+    expect(passives.orbitalDvMul).toBeGreaterThan(1);
+    expect(passives.fleetCycleSpeedMul).toBeGreaterThan(1);
+
+    const bp = createStarterScoopBlueprint();
+    const baseStats = computeCraftStats(bp, state.scaleConfig, []);
+    const upgradedStats = computeCraftStats(bp, state.scaleConfig, ['tech_cork_plus', 'tech_ion']);
+    expect(upgradedStats.totalCost).toBeLessThan(baseStats.totalCost);
+    expect(upgradedStats.deltaV).toBeGreaterThan(baseStats.deltaV);
+
+    // Every Rocket & Collector part belongs to exactly one collapsible Builder PART_GROUP!
+    const groupedIds = PART_GROUPS.flatMap((g) => g.partIds);
+    const allPartIds = Object.keys(PARTS);
+    expect(new Set(groupedIds).size).toBe(groupedIds.length);
+    for (const pid of allPartIds) {
+      expect(groupedIds).toContain(pid);
+    }
   });
 
   it('supports selectable contracts with 1-hour realtime expiration (zero penalty) and guarantees requested Museum artifacts spawn', () => {
@@ -1445,5 +1493,234 @@ describe('DebrisGame core physics & catalog', () => {
     } finally {
       randSpy.mockRestore();
     }
+  });
+
+  it('fires Mechanical Cable Harpoon Winch, latches onto debris, reels inward with reaction force, and snaps if over-strained', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_grapple');
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push({
+      uid: 'winch_1',
+      defId: 'grapple_winch',
+      x: 0.9,
+      y: 0.9,
+      rotation: 0,
+      stage: 1,
+    });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    // Place craft calmly in orbit
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    // Place a medium salvage target 16m directly to the right (+X) moving with craft
+    const targetId = 'harpoon_test_target';
+    sim.debris.push({
+      id: targetId,
+      tier: 'medium',
+      shellId: 'vleo',
+      x: cp.x + 16,
+      y: cp.y,
+      vx: vCirc,
+      vy: 0,
+      angle: 0,
+      omega: 0,
+      mass: 28,
+      radius: 0.9,
+      material: 'Test booster casing',
+      color: '#b8cce0',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    });
+
+    // Step with RMB/E grapple active aiming right at target
+    for (let i = 0; i < 65; i++) {
+      const nowPos = sim.getCraftWorldPos();
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: true,
+        grappleActive: true,
+        aimWorldX: nowPos.x + 20,
+        aimWorldY: nowPos.y,
+      });
+    }
+
+    expect(sim.grappleCatches).toBeGreaterThanOrEqual(1);
+    const target = sim.debris.find((d) => d.id === targetId)!;
+    const distAfterReel = Math.hypot(target.x - sim.getCraftWorldPos().x, target.y - sim.getCraftWorldPos().y);
+    expect(distAfterReel).toBeLessThan(13.5);
+
+    // Now simulate an extreme over-strain impulse on the latched target -> cable must snap!
+    if (sim.grappleState?.phase === 'latched' && sim.grappleState.target) {
+      const t = sim.grappleState.target;
+      if (t.body) {
+        t.body.setLinearVelocity(planck.Vec2(vCirc + 160, 0));
+      } else {
+        t.vx = vCirc + 160;
+      }
+      for (let i = 0; i < 12; i++) {
+        sim.step(1 / 60, {
+          throttleUp: false,
+          throttleDown: false,
+          rotateLeft: false,
+          rotateRight: false,
+          fireGun: false,
+          magnetActive: true,
+          grappleActive: true,
+          aimWorldX: t.x,
+          aimWorldY: t.y,
+        });
+      }
+      expect(sim.grappleState?.phase !== 'latched').toBe(true);
+    }
+  });
+
+  it('vaporizes small debris with zero-ammo Laser Ablation Nudger and stabilizes tumbling derelicts with Capture Net [N]', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_grapple', 'tech_magnet', 'tech_laser', 'tech_net');
+    const bp = createBootstrapBlueprint();
+    bp.isBootstrap = false;
+    bp.parts = bp.parts.filter((p) => p.defId !== 'kinetic_gun');
+    bp.parts.push(
+      { uid: 'laser_1', defId: 'laser_nudger', x: 0.9, y: 1.0, rotation: 0, stage: 1 },
+      { uid: 'net_1', defId: 'net_launcher', x: -0.9, y: 1.0, rotation: 0, stage: 1 }
+    );
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    expect(sim.maxAmmo).toBe(0);
+    expect(sim.netCharges).toBe(3);
+
+    // Place craft calmly in VLEO orbit so debris doesn't hit the planet surface
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+    const smallId = 'laser_small_1';
+    const medId = 'net_med_1';
+    sim.debris.push(
+      {
+        id: smallId,
+        tier: 'small',
+        shellId: 'vleo',
+        x: cp.x + 22,
+        y: cp.y,
+        vx: vCirc,
+        vy: 0,
+        angle: 0,
+        omega: 0,
+        mass: 2,
+        radius: 0.4,
+        material: 'aluminum shard',
+        color: '#88c0f0',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      },
+      {
+        id: medId,
+        tier: 'medium',
+        shellId: 'vleo',
+        x: cp.x - 18,
+        y: cp.y + 4,
+        vx: vCirc + 14,
+        vy: -6,
+        angle: 0,
+        omega: 8.5,
+        mass: 45,
+        radius: 1.1,
+        material: 'tumbling upper stage',
+        color: '#f5b942',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      }
+    );
+
+    // Fire zero-ammo laser at small shard -> vaporizes cleanly!
+    for (let i = 0; i < 25; i++) {
+      const targetNow = sim.debris.find((d) => d.id === smallId);
+      const aimX = targetNow ? targetNow.x : sim.getCraftWorldPos().x + 22;
+      const aimY = targetNow ? targetNow.y : sim.getCraftWorldPos().y;
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: true,
+        magnetActive: false,
+        aimWorldX: aimX,
+        aimWorldY: aimY,
+      });
+    }
+    const smallAfter = sim.debris.find((d) => d.id === smallId);
+    expect(!smallAfter || smallAfter.removed).toBe(true);
+    expect(sim.debrisVaporized).toBeGreaterThanOrEqual(1);
+
+    // Deploy Weighted Capture Net [N] -> catches nearby tumbling medium derelict, arrests spin & drift!
+    const deployed = sim.deployCaptureNet();
+    expect(deployed).toBe(true);
+    expect(sim.netCharges).toBe(2);
+    const netted = sim.debris.find((d) => d.id === medId)!;
+    expect(netted.netted).toBe(true);
+    expect(Math.abs(netted.omega)).toBeLessThan(1.0);
+  });
+
+  it('slashing atmospheric heating rate with Ablative Heat Shield and Ceramic Coating passives', () => {
+    const makeDescendSim = (withShield: boolean) => {
+      const state = makeTestState('compact');
+      const bp = createStarterScoopBlueprint();
+      if (withShield) {
+        state.unlockedTechIds.push('tech_heatshield');
+        bp.parts.push({
+          uid: 'shield_1',
+          defId: 'heat_shield',
+          x: 0,
+          y: -1.8,
+          rotation: 0,
+          stage: 2,
+        });
+      }
+      state.currentBlueprint = bp;
+      const sim = new FlightSimulation(state);
+      sim.launched = true;
+      sim.guidanceEnabled = false;
+      // Place craft in upper atmosphere on a steep fast re-entry plunge to trigger real heating
+      const rAtmo = state.scaleConfig.planetRadius + state.scaleConfig.atmosphereHeight * 0.78;
+      sim.craftBody.setTransform(planck.Vec2(0, rAtmo - sim.originY), 0);
+      sim.craftBody.setLinearVelocity(planck.Vec2(sim.targetOrbitalSpeed * 1.4, -36));
+      for (let i = 0; i < 45 && !sim.finished; i++) {
+        sim.step(1 / 60, {
+          throttleUp: false,
+          throttleDown: false,
+          rotateLeft: false,
+          rotateRight: false,
+          fireGun: false,
+          magnetActive: false,
+          aimWorldX: 0,
+          aimWorldY: 2000,
+        });
+      }
+      return sim;
+    };
+
+    const unshielded = makeDescendSim(false);
+    const shielded = makeDescendSim(true);
+    expect(unshielded.thermalStress).toBeGreaterThan(5);
+    expect(shielded.thermalStress).toBeLessThan(unshielded.thermalStress * 0.35);
   });
 });

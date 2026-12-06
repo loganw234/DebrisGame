@@ -1,6 +1,8 @@
 import { computeCraftStats } from '../game/craftPhysics';
 import {
+  getEffectiveTechResearchCost,
   getMissingTechPrereqs,
+  isTechFieldGoalMet,
   isTechResearchable,
   isTechUnlocked,
   PARTS,
@@ -50,9 +52,11 @@ export class TechTreeView {
 
     const colHeaders = [
       'TIER 0 · BASELINE',
-      'TIER 1 · SALVAGE TOOLS',
-      'TIER 2 · ARMOR & REACH',
-      'TIER 3 · FLEET CAPSTONES',
+      'TIER 1 · FIELD GEAR',
+      'TIER 2 · MAGNETICS & RECOVERY',
+      'TIER 3 · ARMOR & LASERS',
+      'TIER 4 · DEEP-ORBIT TECH',
+      'TIER 5 · CAPSTONES',
     ];
 
     const nodesHtml = TECH_TREE.map((node) => this.renderNodeCard(node)).join('');
@@ -115,7 +119,7 @@ export class TechTreeView {
             ${
               !ls.unlocked
                 ? `
-                  <div class="part-desc">Requires <strong>Autonomous Fleet Avionics</strong> (Tier 3) + build capital. Launches your actual blueprinted craft concurrently on every manual run!</div>
+                  <div class="part-desc">Requires <strong>Autonomous Fleet Avionics</strong> (Tier 4) + build capital. Launches your actual blueprinted craft concurrently on every manual run!</div>
                   <button class="btn ${canUnlock ? 'primary' : ''}" data-unlock-pad="${ls.id}" ${canUnlock ? '' : 'disabled'}>
                     Build Launch Site ($${ls.unlockCost})
                   </button>
@@ -164,7 +168,7 @@ export class TechTreeView {
               </div>
               <h2 style="font-size:20px;margin-top:4px;">Research &amp; Technology Tree</h2>
               <p class="part-desc" style="margin-top:3px;">
-                Follow linked prerequisite branches from foundational cleanup gear up to hypervelocity Whipple armor, deep-orbit heavy lifters, and autonomous launch fleets.
+                Follow four specialized engineering tracks from mechanical cable harpoons &amp; reinforced cork up to thermal ablation lasers, capture nets, ion propulsion, and coordinated autonomous fleets. Complete in-flight <strong>Field-Data Goals</strong> to cut node RP costs by 25–30%!
               </p>
             </div>
             <div class="museum-stats-row">
@@ -183,9 +187,14 @@ export class TechTreeView {
             </div>
           </div>
           <div class="tech-legend mono">
-            <span><i class="tl-dot unlocked"></i> Unlocked Link</span>
-            <span><i class="tl-dot ready"></i> Available Next</span>
-            <span><i class="tl-dot locked"></i> Prerequisite Locked</span>
+            <span><i class="tl-dot unlocked"></i> Unlocked</span>
+            <span><i class="tl-dot ready"></i> Available</span>
+            <span><i class="tl-dot locked"></i> Locked</span>
+            <span class="tl-sep">|</span>
+            <span class="tl-branch-chip capture">Capture</span>
+            <span class="tl-branch-chip materials">Materials</span>
+            <span class="tl-branch-chip propulsion">Propulsion</span>
+            <span class="tl-branch-chip defense">Defense &amp; Fleet</span>
           </div>
         </div>
 
@@ -214,9 +223,10 @@ export class TechTreeView {
         const id = btn.getAttribute('data-buy-tech')!;
         const node = TECH_TREE.find((t) => t.id === id);
         if (!node || !isTechResearchable(node, state.unlockedTechIds)) return;
-        if (state.cash < node.cashCost || state.research < node.researchCost) return;
+        const effectiveRp = getEffectiveTechResearchCost(node, state);
+        if (state.cash < node.cashCost || state.research < effectiveRp) return;
         state.cash -= node.cashCost;
-        state.research -= node.researchCost;
+        state.research -= effectiveRp;
         state.unlockedTechIds.push(id);
         this.onUpdate();
       });
@@ -242,7 +252,7 @@ export class TechTreeView {
       const chosenBp = blueprintChoices[bpIdx] ?? state.currentBlueprint;
       const chosenShellId = shSel?.value ?? [...provenSet][0] ?? state.scaleConfig.shells[0].id;
       const shell = state.scaleConfig.shells.find((s) => s.id === chosenShellId) ?? state.scaleConfig.shells[0];
-      const stats = computeCraftStats(chosenBp, state.scaleConfig);
+      const stats = computeCraftStats(chosenBp, state.scaleConfig, state.unlockedTechIds);
 
       site.assignedBlueprint = JSON.parse(JSON.stringify(chosenBp)) as CraftBlueprint;
       site.assignedBlueprintName = chosenBp.name;
@@ -302,10 +312,23 @@ export class TechTreeView {
     const owned = isTechUnlocked(node.id, this.state.unlockedTechIds);
     const missing = getMissingTechPrereqs(node, this.state.unlockedTechIds);
     const researchable = isTechResearchable(node, this.state.unlockedTechIds);
-    const canAfford = this.state.cash >= node.cashCost && this.state.research >= node.researchCost;
+    const goalMet = isTechFieldGoalMet(node.id, this.state);
+    const effectiveRp = getEffectiveTechResearchCost(node, this.state);
+    const discounted = goalMet && effectiveRp < node.researchCost;
+    const canAfford = this.state.cash >= node.cashCost && this.state.research >= effectiveRp;
     const canBuy = researchable && canAfford;
 
     const statusCls = owned ? 'unlocked' : researchable ? 'available' : 'locked';
+    const branchCls = node.branch ? `branch-${node.branch}` : '';
+    const branchLabelMap: Record<string, string> = {
+      core: 'CORE PROGRAM',
+      capture: 'CAPTURE',
+      materials: 'MATERIALS',
+      propulsion: 'PROPULSION',
+      fleet: 'DEFENSE & FLEET',
+    };
+    const branchTag = node.branch ? branchLabelMap[node.branch] ?? '' : '';
+
     const badgeHtml =
       node.tier === 0
         ? `<span class="badge green">BASELINE</span>`
@@ -331,36 +354,58 @@ export class TechTreeView {
       })
       .join('');
 
+    const passiveHtml = node.passiveSummary
+      ? `<div class="tech-passive-pill mono">✦ ${node.passiveSummary}</div>`
+      : '';
+
+    const discountPct = Math.round((node.fieldGoalDiscount ?? 0.25) * 100);
+    const goalHtml =
+      !owned && node.fieldGoalLabel
+        ? `<div class="tech-goal-pill ${goalMet ? 'met' : ''} mono">${
+            goalMet
+              ? `✓ FIELD GOAL MET (-${discountPct}% RP)`
+              : `Goal: ${node.fieldGoalLabel} (-${discountPct}% RP)`
+          }</div>`
+        : '';
+
     let actionHtml = '';
     if (node.tier === 0) {
       actionHtml = `<div class="mono val-green" style="font-size:10.5px;">✓ Active Starter Hardware</div>`;
     } else if (owned) {
-      actionHtml = `<div class="mono val-green" style="font-size:10.5px;">✓ Researched &amp; Available in Builder</div>`;
+      actionHtml = `<div class="mono val-green" style="font-size:10.5px;">✓ Researched &amp; Active</div>`;
     } else if (missing.length > 0) {
       actionHtml = `<button class="btn" disabled style="width:100%;">Requires: ${missing.map((m) => m.name.split('&')[0].trim()).join(' + ')}</button>`;
     } else {
+      const rpLabel = discounted
+        ? `<s style="opacity:0.65;">${node.researchCost}</s> <strong>${effectiveRp} RP</strong>`
+        : `${effectiveRp} RP`;
       actionHtml = `
         <button class="btn ${canBuy ? 'primary' : ''}" data-buy-tech="${node.id}" ${canBuy ? '' : 'disabled'} style="width:100%;">
-          Research: $${node.cashCost} + ${node.researchCost} RP
+          Research: $${node.cashCost} + ${rpLabel}
         </button>
       `;
     }
 
+    const hasOutgoing = TECH_TREE.some((other) => other.requires.includes(node.id));
+
     return `
       <div
-        class="tech-node ${statusCls}"
+        class="tech-node ${statusCls} ${branchCls}"
         data-tech-node="${node.id}"
         style="grid-column:${node.col + 1};grid-row:${node.row + 1};"
       >
         ${node.requires.length > 0 ? '<span class="tech-port in"></span>' : ''}
-        ${node.col < 3 ? '<span class="tech-port out"></span>' : ''}
+        ${hasOutgoing ? '<span class="tech-port out"></span>' : ''}
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-          <strong style="font-size:12.5px;line-height:1.25;">${node.name}</strong>
+          <strong style="font-size:12px;line-height:1.25;">${node.name}</strong>
           ${badgeHtml}
         </div>
-        <div style="display:flex;gap:6px;align-items:center;">${previews}</div>
-        <div class="part-desc" style="font-size:11.5px;">${node.description}</div>
-        <div class="mono" style="font-size:10px;color:var(--cyan);">Unlocks: ${node.unlocksSummary}</div>
+        ${branchTag ? `<div class="tech-branch-tag mono">${branchTag} · T${node.tier}</div>` : ''}
+        ${previews ? `<div style="display:flex;gap:6px;align-items:center;">${previews}</div>` : ''}
+        <div class="part-desc" style="font-size:11px;">${node.description}</div>
+        <div class="mono" style="font-size:9.8px;color:var(--cyan);">Unlocks: ${node.unlocksSummary}</div>
+        ${passiveHtml}
+        ${goalHtml}
         ${reqPills ? `<div class="tech-req-row">${reqPills}</div>` : ''}
         <div style="margin-top:auto;padding-top:4px;">${actionHtml}</div>
       </div>

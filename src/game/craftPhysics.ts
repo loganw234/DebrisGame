@@ -5,7 +5,7 @@ import {
   normalizeAngle,
   PANEL_MATERIALS,
 } from './config';
-import { PARTS } from './parts';
+import { getUnlockedPassives, PARTS } from './parts';
 import {
   AnchorRef,
   CraftBlueprint,
@@ -528,8 +528,13 @@ export function isDuplicateSpan(
   return false;
 }
 
-export function computeCraftStats(bp: CraftBlueprint, scaleCfg: ScaleConfig): CraftStats {
+export function computeCraftStats(
+  bp: CraftBlueprint,
+  scaleCfg: ScaleConfig,
+  unlockedTechIds?: string[]
+): CraftStats {
   const { ispMul, thrustMul } = getPropulsionScale(scaleCfg);
+  const passives = getUnlockedPassives(unlockedTechIds ?? []);
   let dryMass = 0;
   let fuelMass = 0;
   let totalThrust = 0;
@@ -552,21 +557,23 @@ export function computeCraftStats(bp: CraftBlueprint, scaleCfg: ScaleConfig): Cr
     const partWet = def.mass + (def.fuelCapacity ?? 0);
     dryMass += def.mass;
     fuelMass += def.fuelCapacity ?? 0;
-    totalCost += def.cost;
+    const partCost =
+      def.id === 'cork_bumper' ? Math.round(def.cost * passives.corkCostMul) : def.cost;
+    totalCost += partCost;
     sumMX += placed.x * partWet;
     sumMY += placed.y * partWet;
 
     if (def.category === 'pod') hasPod = true;
     if (def.autopilotCapable) autopilotCapable = true;
     if (def.chuteDrag) hasChute = true;
-    if (def.toolType === 'gun') hasGun = true;
-    if (def.toolType === 'magnet') hasMagnet = true;
+    if (def.toolType === 'gun' || def.toolType === 'laser') hasGun = true;
+    if (def.toolType === 'magnet' || def.toolType === 'grapple') hasMagnet = true;
     if (def.sealed) hasSealedBay = true;
 
     if (def.thrust && def.isp) {
       hasEngine = true;
       const t = def.thrust * thrustMul;
-      const isp = def.isp * ispMul;
+      const isp = def.isp * ispMul * passives.orbitalDvMul;
       totalThrust += t;
       thrustWeightedIsp += t * isp;
     }
@@ -583,7 +590,7 @@ export function computeCraftStats(bp: CraftBlueprint, scaleCfg: ScaleConfig): Cr
   for (const p of bp.panels) {
     const { mass, cost } = getPanelMassAndCost(p.a, p.b, p.material, p.thickness);
     dryMass += mass;
-    totalCost += cost;
+    totalCost += p.material === 'cork' ? Math.round(cost * passives.corkCostMul) : cost;
     sumMX += ((p.a.x + p.b.x) * 0.5) * mass;
     sumMY += ((p.a.y + p.b.y) * 0.5) * mass;
   }

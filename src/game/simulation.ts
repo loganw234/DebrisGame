@@ -29,7 +29,7 @@ import {
   PartConnectionSeam,
   StructuralNode,
 } from './craftPhysics';
-import { createStarterScoopBlueprint, PARTS } from './parts';
+import { createStarterScoopBlueprint, getUnlockedPassives, PARTS, TechPassives } from './parts';
 import {
   CatalogEntry,
   CraftBlueprint,
@@ -51,8 +51,33 @@ export interface FlightInput {
   rotateRight: boolean;
   fireGun: boolean;
   magnetActive: boolean;
+  grappleActive?: boolean;
   aimWorldX: number;
   aimWorldY: number;
+}
+
+export interface LiveGrappleState {
+  phase: 'shooting' | 'latched' | 'retracting';
+  mountWorldX: number;
+  mountWorldY: number;
+  headX: number;
+  headY: number;
+  headVx: number;
+  headVy: number;
+  cableLength: number;
+  maxRange: number;
+  maxTension: number;
+  tensionRatio: number; // 0..1 (> 1 snaps!)
+  target: LiveDebris | null;
+}
+
+export interface LiveLaserBeam {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  hitting: boolean;
+  targetName?: string;
 }
 
 export interface CraftFixtureMeta {
@@ -131,6 +156,8 @@ export interface LiveDebris {
   body: planck.Body | null; // promoted to Box2D when inside active bubble
   ejectedCreditGiven: boolean;
   dragSailDeployed?: boolean;
+  netted?: boolean;
+  laserHeat?: number;
   removed: boolean;
 }
 
@@ -272,7 +299,14 @@ export class FlightSimulation {
   public maxAmmo = 0;
   public dragSailCharges = 0;
   public maxDragSailCharges = 0;
+  public netCharges = 0;
+  public maxNetCharges = 0;
   public gunCooldown = 0;
+  public passives: TechPassives;
+  public grappleState: LiveGrappleState | null = null;
+  public grappleCatches = 0;
+  public laserBeam: LiveLaserBeam | null = null;
+  public thermalWarningSurvived = false;
   public chuteDeployed = false;
   public currentStage = 0;
   public thermalStress = 0; // 0..100
@@ -387,9 +421,10 @@ export class FlightSimulation {
     this.planEstimate = estimateFlightPlan(this.blueprint, this.flightPlan, this.scaleCfg);
     this.mu = getGravitationalParameter(this.scaleCfg);
     this.propulsionScale = getPropulsionScale(this.scaleCfg);
+    this.passives = getUnlockedPassives(state.unlockedTechIds);
     this.missionNumber = state.missionCount + 1;
 
-    const stats = computeCraftStats(this.blueprint, this.scaleCfg);
+    const stats = computeCraftStats(this.blueprint, this.scaleCfg, state.unlockedTechIds);
     this.launchCostPaid = stats.totalCost;
     this.maxFuel = stats.fuelMass;
     this.fuel = stats.fuelMass;
@@ -397,18 +432,22 @@ export class FlightSimulation {
     this.baseDryMass = stats.dryMass;
     this.targetOrbitalSpeed = this.planEstimate.targetOrbitalSpeed;
 
-    // Count ammo across guns & drag-sail charges
+    // Count ammo across guns, drag-sail charges & capture net canisters
     let ammoTotal = 0;
     let sailTotal = 0;
+    let netTotal = 0;
     for (const p of this.blueprint.parts) {
       const def = PARTS[p.defId];
       if (def?.ammoCapacity) ammoTotal += def.ammoCapacity;
       if (def?.dragSailCharges) sailTotal += def.dragSailCharges;
+      if (def?.netCharges) netTotal += def.netCharges;
     }
     this.maxAmmo = ammoTotal;
     this.ammo = ammoTotal;
     this.maxDragSailCharges = sailTotal;
     this.dragSailCharges = sailTotal;
+    this.maxNetCharges = netTotal;
+    this.netCharges = netTotal;
 
     this.world = new planck.World({ gravity: planck.Vec2(0, 0) });
     this.setupCraftBody();
@@ -1650,6 +1689,68 @@ export class FlightSimulation {
     return true;
   }
 
+  /**
+   * Weighted Capture Net Pod [N]: fires an expanding Kevlar net onto the nearest large/medium
+   * derelict within 48 m — immediately kills spin, matches craft drift, and snares nearby scrap!
+   */
+  public deployCaptureNet(): boolean {
+    if (this.finished || this.netCharges <= 0) return false;
+    const craftPos = this.getCraftWorldPos();
+    const craftVel = this.getCraftWorldVel();
+
+    let best: LiveDebris | null = null;
+    let bestDist = 48;
+    for (const d of this.debris) {
+      if (d.removed || d.netted) continue;
+      if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
+      const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = d;
+      }
+    }
+    if (!best) {
+      this.pushToast('No large/medium derelict within 48 m to snare with a Capture Net.', 'warn');
+      return false;
+    }
+
+    this.netCharges -= 1;
+    best.netted = true;
+    best.omega = 0;
+    best.vx = best.vx * 0.22 + craftVel.x * 0.78;
+    best.vy = best.vy * 0.22 + craftVel.y * 0.78;
+    if (best.body) {
+      best.body.setAngularVelocity(0);
+      best.body.setLinearVelocity(planck.Vec2(best.vx, best.vy));
+    }
+
+    // Corral smaller nearby fragments within 12 m into the same calm net cluster!
+    let snaredExtras = 0;
+    for (const d of this.debris) {
+      if (d.removed || d.id === best.id || d.netted) continue;
+      if (d.tier !== 'micro' && d.tier !== 'small') continue;
+      if (Math.hypot(d.x - best.x, d.y - best.y) <= 12) {
+        d.netted = true;
+        d.omega = 0;
+        d.vx = best.vx;
+        d.vy = best.vy;
+        if (d.body) {
+          d.body.setAngularVelocity(0);
+          d.body.setLinearVelocity(planck.Vec2(d.vx, d.vy));
+        }
+        snaredExtras += 1;
+      }
+    }
+
+    sfx.playMagLatch();
+    this.spawnSparkBurst(best.x, best.y, '#3ce396', 14);
+    this.pushToast(
+      `Capture Net snared ${best.catalog?.catalogId ?? best.material}${snaredExtras > 0 ? ` + ${snaredExtras} fragments` : ''}! Spin arrested—safe to clamp or winch.`,
+      'good'
+    );
+    return true;
+  }
+
   public abortAndFinish(): void {
     if (this.finished) return;
     const alt = this.currentAltitude;
@@ -1929,8 +2030,12 @@ export class FlightSimulation {
     let activeIspWeight = 0;
     let totalTorqueAuthority = 0;
     let totalChuteDrag = 0;
+    let heatShieldMul = 1.0;
+    let hasIonEngineActive = false;
     const gunMounts: { x: number; y: number; range: number; cooldown: number }[] = [];
     const magnetMounts: { x: number; y: number }[] = [];
+    const grappleMounts: { x: number; y: number; range: number; maxTension: number }[] = [];
+    const laserMounts: { x: number; y: number; range: number }[] = [];
 
     for (const item of this.fixtures) {
       if (item.meta.broken || item.meta.kind !== 'part' || !item.meta.defId) continue;
@@ -1939,12 +2044,16 @@ export class FlightSimulation {
       const stageActive = !this.blueprint.advancedStaging || item.meta.stage >= this.currentStage;
       if (def.thrust && def.isp && stageActive) {
         const t = def.thrust * this.propulsionScale.thrustMul;
-        const isp = def.isp * this.propulsionScale.ispMul;
+        const isp = def.isp * this.propulsionScale.ispMul * this.passives.orbitalDvMul;
         activeThrust += t;
         activeIspWeight += t * isp;
+        if (def.id === 'engine_ion') hasIonEngineActive = true;
       }
       if (def.rcsTorque) totalTorqueAuthority += def.rcsTorque;
       if (def.chuteDrag) totalChuteDrag += def.chuteDrag;
+      if (def.heatShieldFactor && def.heatShieldFactor < heatShieldMul) {
+        heatShieldMul = def.heatShieldFactor;
+      }
       if (def.toolType === 'gun') {
         gunMounts.push({
           x: item.meta.cx,
@@ -1954,6 +2063,21 @@ export class FlightSimulation {
         });
       }
       if (def.toolType === 'magnet') magnetMounts.push({ x: item.meta.cx, y: item.meta.cy });
+      if (def.toolType === 'grapple') {
+        grappleMounts.push({
+          x: item.meta.cx,
+          y: item.meta.cy,
+          range: def.grappleRange ?? 42,
+          maxTension: def.grappleMaxTension ?? 2100,
+        });
+      }
+      if (def.toolType === 'laser') {
+        laserMounts.push({
+          x: item.meta.cx,
+          y: item.meta.cy,
+          range: def.laserRange ?? 82,
+        });
+      }
     }
     // Prefer upgraded Rotary PD if multiple cannons mounted
     gunMounts.sort((a, b) => b.range - a.range);
@@ -2032,7 +2156,7 @@ export class FlightSimulation {
           vy: craftVel.y - noseY * (32 + Math.random() * 20) + (Math.random() - 0.5) * 6,
           life: 0.22,
           maxLife: 0.22,
-          color: '#f5b942',
+          color: hasIonEngineActive ? '#7ce8ff' : '#f5b942',
           size: 2.3,
         });
       }
@@ -2058,8 +2182,19 @@ export class FlightSimulation {
       }
     }
 
-    // 6. Right-Mouse Magnetic Tractor Pull (gentle momentum-respecting pull — align with scrap!)
-    if (input.magnetActive && magnetMounts.length > 0) {
+    // 5b. Zero-Ammo Laser Ablation Nudger (Manual [LMB] OR Automatic Defensive Vaporizer!)
+    this.laserBeam = null;
+    if (laserMounts.length > 0) {
+      this.updateLaserNudger(dt, input, laserMounts[0], craftPos, craftVel);
+    }
+
+    // 6. Grabber Tools: Magnetic Tractor Beam (Tier 2+) & Mechanical Cable Harpoon Winch (Tier 1+)
+    const useMagnet = input.magnetActive && magnetMounts.length > 0;
+    const useGrapple =
+      grappleMounts.length > 0 &&
+      (Boolean(input.grappleActive) || (input.magnetActive && magnetMounts.length === 0));
+
+    if (useMagnet) {
       const mLocal = this.craftBody.getWorldPoint(planck.Vec2(magnetMounts[0].x, magnetMounts[0].y));
       const mWorldX = this.originX + mLocal.x;
       const mWorldY = this.originY + mLocal.y;
@@ -2155,6 +2290,13 @@ export class FlightSimulation {
       this.tractorAimWorld = null;
     }
 
+    // 6b. Mechanical Cable Harpoon Winch (physical shooting claw, spring-tension reel-in, and snap risk!)
+    if (grappleMounts.length > 0) {
+      this.updateCableGrapple(dt, useGrapple, grappleMounts[0], input.aimWorldX, input.aimWorldY, craftVel);
+    } else {
+      this.grappleState = null;
+    }
+
     // 7. Atmosphere Drag, Auto-Chute (Simple Mode), & Speed Envelope Thermal Stress
     if (alt < this.scaleCfg.atmosphereHeight && this.launched) {
       const hRatio = Math.max(0, 1 - alt / this.scaleCfg.atmosphereHeight);
@@ -2220,10 +2362,11 @@ export class FlightSimulation {
       speed > this.targetOrbitalSpeed * 0.82 &&
       !this.chuteDeployed;
 
+    const totalThermalMul = heatShieldMul * this.passives.thermalRateMul;
     if (!this.launched || alt < this.scaleCfg.atmosphereHeight * 0.7) {
       this.speedStatus = 'surface';
       if (steepReentryHeat) {
-        const heatRate = 18 + ((speed - this.targetOrbitalSpeed * 0.82) / Math.max(1, this.targetOrbitalSpeed)) * 60;
+        const heatRate = (18 + ((speed - this.targetOrbitalSpeed * 0.82) / Math.max(1, this.targetOrbitalSpeed)) * 60) * totalThermalMul;
         this.thermalStress += dt * heatRate;
       } else {
         this.thermalStress = Math.max(0, this.thermalStress - dt * 16);
@@ -2232,7 +2375,7 @@ export class FlightSimulation {
       this.speedStatus = 'high';
       const excessRatio = (speed - this.planEstimate.maxSafeSpeed) / Math.max(1, this.targetOrbitalSpeed);
       if (excessRatio > 0.1) {
-        this.thermalStress += dt * (14 + excessRatio * 58);
+        this.thermalStress += dt * (14 + excessRatio * 58) * totalThermalMul;
       }
     } else if (speed < this.planEstimate.minSafeSpeed) {
       this.speedStatus = 'low';
@@ -2246,6 +2389,7 @@ export class FlightSimulation {
       this.heatWarningArmed = true;
     } else if (this.heatWarningArmed && this.thermalStress >= 42 && this.thermalStress > prevThermal) {
       this.heatWarningArmed = false;
+      this.thermalWarningSurvived = true;
       this.pushToast('THERMAL BUILDUP CRITICAL! Cut throttle [X], burn retrograde, or deploy chute!', 'bad');
       this.triggerImpactSlowMo(
         0,
@@ -2474,9 +2618,18 @@ export class FlightSimulation {
     const dA = this.debris.find((d) => !d.removed && d.id === conj.debrisIdA);
     const dB = this.debris.find((d) => !d.removed && d.id === conj.debrisIdB);
 
-    // Prevented if either derelict was captured/clamped/removed/drag-sailed/ejected, OR deflected onto a diverging course!
+    // Prevented if either derelict was captured/clamped/removed/drag-sailed/netted/ejected, OR deflected onto a diverging course!
     let prevented = false;
-    if (!dA || !dB || dA.dragSailDeployed || dB.dragSailDeployed || dA.ejectedCreditGiven || dB.ejectedCreditGiven) {
+    if (
+      !dA ||
+      !dB ||
+      dA.dragSailDeployed ||
+      dB.dragSailDeployed ||
+      dA.netted ||
+      dB.netted ||
+      dA.ejectedCreditGiven ||
+      dB.ejectedCreditGiven
+    ) {
       prevented = true;
     } else {
       const rx = dB.x - dA.x;
@@ -2495,11 +2648,12 @@ export class FlightSimulation {
       conj.resolved = true;
       conj.prevented = true;
       this.conjunctionsPrevented += 1;
-      this.liveBountyEarned += 320;
+      const conjBonus = Math.round(320 * this.passives.conjunctionBonusMul);
+      this.liveBountyEarned += conjBonus;
       this.addRingCleanup(conj.shellId, 6.5);
       sfx.playEjectPing();
       this.pushToast(
-        `✓ CONJUNCTION PREVENTED in ${conj.shellId.toUpperCase()}! (+$320 bonus · Kessler cascade averted)`,
+        `✓ CONJUNCTION PREVENTED in ${conj.shellId.toUpperCase()}! (+$${conjBonus} bonus · Kessler cascade averted)`,
         'good'
       );
       this.activeConjunction = null;
@@ -2772,8 +2926,8 @@ export class FlightSimulation {
       picked.meta.dustValue += grainVal;
       picked.meta.storedCargoMass += 0.04;
 
-      // Real particulate abrasion wear on cork (aerogel wears much more slowly!)
-      const wearPerGrain = picked.meta.material === 'aerogel' ? 0.45 : 1.45;
+      // Real particulate abrasion wear on cork (Reinforced Cork tech slows wear by 35%; aerogel wears slowly!)
+      const wearPerGrain = picked.meta.material === 'aerogel' ? 0.45 : 1.45 * this.passives.corkWearMul;
       picked.meta.hp -= wearPerGrain;
       if (picked.meta.hp <= 0) {
         erodedUids.push(picked.meta.uid);
@@ -2832,6 +2986,363 @@ export class FlightSimulation {
     }
   }
 
+  /**
+   * Tier-1 Mechanical Cable Harpoon / Tether Winch:
+   * Fires a steel claw along the aim vector, latches on impact, and reels targets back
+   * under real spring-damper physics (applying equal-and-opposite reaction force/torque to the craft
+   * and snapping the steel cable if over-strained by a hypervelocity derelict!).
+   */
+  private updateCableGrapple(
+    dt: number,
+    active: boolean,
+    mount: { x: number; y: number; range: number; maxTension: number },
+    aimWorldX: number,
+    aimWorldY: number,
+    craftVel: { x: number; y: number }
+  ): void {
+    const mLocal = this.craftBody.getWorldPoint(planck.Vec2(mount.x, mount.y));
+    const mWorldX = this.originX + mLocal.x;
+    const mWorldY = this.originY + mLocal.y;
+
+    if (!this.grappleState) {
+      if (!active) return;
+      let dx = aimWorldX - mWorldX;
+      let dy = aimWorldY - mWorldY;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.05) {
+        const a = this.craftBody.getAngle();
+        dx = -Math.sin(a);
+        dy = Math.cos(a);
+      } else {
+        dx /= len;
+        dy /= len;
+      }
+      const launchSpeed = 88;
+      this.grappleState = {
+        phase: 'shooting',
+        mountWorldX: mWorldX,
+        mountWorldY: mWorldY,
+        headX: mWorldX + dx * 1.4,
+        headY: mWorldY + dy * 1.4,
+        headVx: craftVel.x + dx * launchSpeed,
+        headVy: craftVel.y + dy * launchSpeed,
+        cableLength: 1.4,
+        maxRange: mount.range,
+        maxTension: mount.maxTension,
+        tensionRatio: 0,
+        target: null,
+      };
+      sfx.playMetalClank(false);
+      this.spawnSparkBurst(mWorldX + dx * 1.2, mWorldY + dy * 1.2, '#e2effc', 4);
+      return;
+    }
+
+    const g = this.grappleState;
+    g.mountWorldX = mWorldX;
+    g.mountWorldY = mWorldY;
+
+    if (g.phase === 'shooting') {
+      g.headX += g.headVx * dt;
+      g.headY += g.headVy * dt;
+      const distFromMount = Math.hypot(g.headX - mWorldX, g.headY - mWorldY);
+      g.cableLength = distFromMount;
+
+      // Check for claw impact with any debris object (preferring larger/catalog/player targets!)
+      let hitTarget: LiveDebris | null = null;
+      let bestScore = Infinity;
+      for (const d of this.debris) {
+        if (d.removed) continue;
+        const distHead = Math.hypot(d.x - g.headX, d.y - g.headY);
+        const catchRadius = d.radius + 3.1;
+        if (distHead <= catchRadius) {
+          const priorityBias = d.catalog || d.tier === 'player' ? -1.8 : d.tier === 'medium' ? -0.9 : 0;
+          const score = distHead + priorityBias;
+          if (score < bestScore) {
+            bestScore = score;
+            hitTarget = d;
+          }
+        }
+      }
+
+      if (hitTarget) {
+        g.phase = 'latched';
+        g.target = hitTarget;
+        g.headX = hitTarget.x;
+        g.headY = hitTarget.y;
+        g.cableLength = Math.max(2.2, Math.hypot(hitTarget.x - mWorldX, hitTarget.y - mWorldY));
+        g.tensionRatio = 0.14;
+        this.grappleCatches += 1;
+        sfx.playMagLatch();
+        this.spawnSparkBurst(hitTarget.x, hitTarget.y, '#7ce8ff', 8);
+        this.pushToast(
+          `Harpoon latched onto ${hitTarget.catalog?.catalogId ?? hitTarget.material} — reeling in!`,
+          'good'
+        );
+        return;
+      }
+
+      if (!active || distFromMount >= g.maxRange) {
+        g.phase = 'retracting';
+      }
+      return;
+    }
+
+    if (g.phase === 'latched') {
+      const t = g.target;
+      if (!active || !t || t.removed) {
+        // Check if a released harpooned object was slung into atmospheric decay!
+        if (t && !t.removed && !t.ejectedCreditGiven) {
+          const perigeeAlt = this.computePerigeeAltitude(t.x, t.y, t.vx, t.vy);
+          if (perigeeAlt < this.scaleCfg.atmosphereHeight * 0.78) {
+            this.creditDeorbitedDebris(t);
+            sfx.playEjectPing();
+            this.pushToast(
+              `Harpoon sling ejected ${t.catalog?.catalogId ?? t.material} into re-entry orbit!`,
+              'good'
+            );
+          }
+        }
+        g.target = null;
+        g.phase = 'retracting';
+        g.tensionRatio = 0;
+        return;
+      }
+
+      g.headX = t.x;
+      g.headY = t.y;
+      const dx = t.x - mWorldX;
+      const dy = t.y - mWorldY;
+      const actualDist = Math.hypot(dx, dy);
+
+      // Steadily reel winch cable inward
+      const reelSpeed = 13.5; // m/s
+      g.cableLength = Math.max(2.0, g.cableLength - reelSpeed * dt);
+
+      if (actualDist > g.cableLength && actualDist > 0.15) {
+        // Unit vector pulling target toward the ship's winch mount
+        const nx = -dx / actualDist;
+        const ny = -dy / actualDist;
+        const rvx = t.vx - craftVel.x;
+        const rvy = t.vy - craftVel.y;
+        // Positive separating speed when target is moving away from winch
+        const sepSpeed = -(rvx * nx + rvy * ny);
+        const stretch = actualDist - g.cableLength;
+        const springK = 220;
+        const dampC = 44;
+        const tension = Math.max(0, stretch * springK + Math.max(0, sepSpeed) * dampC);
+        g.tensionRatio = tension / Math.max(100, g.maxTension);
+
+        // Snap the steel tether if strain exceeds rated limit or range is violently overrun!
+        if (g.tensionRatio > 1.0 || actualDist > g.maxRange + 10) {
+          sfx.playMetalClank(true);
+          this.spawnSparkBurst((mWorldX + t.x) * 0.5, (mWorldY + t.y) * 0.5, '#ff6b78', 12);
+          this.pushToast(
+            `⚠ HARPOON CABLE SNAPPED under excessive tension on ${t.catalog?.catalogId ?? t.material}!`,
+            'bad'
+          );
+          g.target = null;
+          g.phase = 'retracting';
+          g.tensionRatio = 0;
+          return;
+        }
+
+        const pullF = Math.min(tension, g.maxTension);
+        if (t.body) {
+          t.body.applyForceToCenter(planck.Vec2(nx * pullF, ny * pullF), true);
+        } else {
+          const invM = 1 / Math.max(1, t.mass);
+          t.vx += nx * pullF * invM * dt;
+          t.vy += ny * pullF * invM * dt;
+        }
+        // Newton's 3rd Law: equal & opposite pull + torque applied right at the winch mount!
+        this.craftBody.applyForce(planck.Vec2(-nx * pullF * 0.8, -ny * pullF * 0.8), mLocal, true);
+      } else {
+        g.tensionRatio = Math.max(0.05, g.tensionRatio - dt * 2.5);
+      }
+      return;
+    }
+
+    // 'retracting' phase: rapidly zip empty claw back into the winch drum
+    const rx = mWorldX - g.headX;
+    const ry = mWorldY - g.headY;
+    const rDist = Math.hypot(rx, ry);
+    if (rDist <= 2.4) {
+      this.grappleState = null;
+      return;
+    }
+    const retractSpeed = 115;
+    g.headX += (craftVel.x + (rx / rDist) * retractSpeed) * dt;
+    g.headY += (craftVel.y + (ry / rDist) * retractSpeed) * dt;
+    g.cableLength = Math.max(0, rDist - retractSpeed * dt);
+    g.tensionRatio = 0;
+  }
+
+  /**
+   * Tier-3 Zero-Ammo Laser Ablation Nudger:
+   * Fires a continuous focused optical beam (Manual [LMB] OR automatic defense on threats):
+   * - Vaporizes micro/small debris cleanly with zero projectile ammo
+   * - Applies steady retrograde thermal ablation delta-v to medium/catalog derelicts to nudge them into re-entry!
+   */
+  private updateLaserNudger(
+    dt: number,
+    input: FlightInput,
+    mount: { x: number; y: number; range: number },
+    craftPos: { x: number; y: number },
+    craftVel: { x: number; y: number }
+  ): void {
+    const mLocal = this.craftBody.getWorldPoint(planck.Vec2(mount.x, mount.y));
+    const mWX = this.originX + mLocal.x;
+    const mWY = this.originY + mLocal.y;
+    const maxRange = mount.range;
+
+    let hitTarget: LiveDebris | null = null;
+    let endX = mWX;
+    let endY = mWY;
+
+    if (input.fireGun) {
+      let dx = input.aimWorldX - mWX;
+      let dy = input.aimWorldY - mWY;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.05) {
+        const a = this.craftBody.getAngle();
+        dx = -Math.sin(a);
+        dy = Math.cos(a);
+      } else {
+        dx /= len;
+        dy /= len;
+      }
+      endX = mWX + dx * maxRange;
+      endY = mWY + dy * maxRange;
+
+      // Find closest debris intersecting the laser ray within range
+      let bestAlong = maxRange + 1;
+      for (const d of this.debris) {
+        if (d.removed) continue;
+        const rx = d.x - mWX;
+        const ry = d.y - mWY;
+        const along = rx * dx + ry * dy;
+        if (along < 1.2 || along > maxRange) continue;
+        const perp = Math.abs(rx * dy - ry * dx);
+        if (perp <= d.radius + 2.4 && along < bestAlong) {
+          bestAlong = along;
+          hitTarget = d;
+        }
+      }
+    } else if (this.autoDefenseEnabled && this.launched) {
+      // Automatically intercept incoming hypervelocity micro/small hazards within laser range
+      let bestDist = maxRange + 1;
+      for (const d of this.debris) {
+        if (d.removed) continue;
+        if (this.tractorTarget && d.id === this.tractorTarget.id) continue;
+        if (this.grappleState?.target && d.id === this.grappleState.target.id) continue;
+        const rx = d.x - craftPos.x;
+        const ry = d.y - craftPos.y;
+        const dist = Math.hypot(rx, ry);
+        if (dist < 2.5 || dist > maxRange) continue;
+        const rvx = d.vx - craftVel.x;
+        const rvy = d.vy - craftVel.y;
+        const relSpd = Math.hypot(rvx, rvy);
+        if (relSpd < 14) continue;
+        const dot = rx * rvx + ry * rvy;
+        if (dot >= 0) continue; // moving away
+        if (dist < bestDist) {
+          bestDist = dist;
+          hitTarget = d;
+        }
+      }
+      if (!hitTarget) return;
+    } else {
+      return;
+    }
+
+    if (hitTarget) {
+      endX = hitTarget.x;
+      endY = hitTarget.y;
+    }
+
+    this.laserBeam = {
+      fromX: mWX,
+      fromY: mWY,
+      toX: endX,
+      toY: endY,
+      hitting: Boolean(hitTarget),
+      targetName: hitTarget ? (hitTarget.catalog?.catalogId ?? hitTarget.material) : undefined,
+    };
+
+    if (!hitTarget) return;
+
+    if (hitTarget.tier === 'micro' || hitTarget.tier === 'small') {
+      hitTarget.laserHeat = (hitTarget.laserHeat ?? 0) + dt;
+      const vaporTime = hitTarget.tier === 'micro' ? 0.07 : 0.16;
+      if (Math.random() < 0.65) {
+        this.sparks.push({
+          x: hitTarget.x,
+          y: hitTarget.y,
+          vx: hitTarget.vx + (Math.random() - 0.5) * 18,
+          vy: hitTarget.vy + (Math.random() - 0.5) * 18,
+          life: 0.18,
+          maxLife: 0.18,
+          color: '#c084fc',
+          size: 2.0,
+        });
+      }
+      if (hitTarget.laserHeat >= vaporTime) {
+        hitTarget.removed = true;
+        if (hitTarget.body) {
+          this.world.destroyBody(hitTarget.body);
+          hitTarget.body = null;
+        }
+        const shell = this.scaleCfg.shells.find((s) => s.id === hitTarget.shellId);
+        const mult = shell?.bountyMultiplier ?? 1;
+        this.debrisVaporized += 1;
+        this.liveBountyEarned += Math.round((hitTarget.tier === 'small' ? 32 : 14) * mult);
+        this.addRingCleanup(hitTarget.shellId, hitTarget.tier === 'small' ? 1.1 : 0.45);
+        this.spawnSparkBurst(hitTarget.x, hitTarget.y, '#d8b4fe', 9);
+      }
+      return;
+    }
+
+    // Medium / Catalog / Player derelicts: steady retrograde thermal ablation impulse!
+    const spd = Math.hypot(hitTarget.vx, hitTarget.vy);
+    if (spd > 1.0) {
+      const retroX = -hitTarget.vx / spd;
+      const retroY = -hitTarget.vy / spd;
+      const ablationForce = 420; // N optical ablation plasma jet push
+      if (hitTarget.body) {
+        hitTarget.body.applyForceToCenter(planck.Vec2(retroX * ablationForce, retroY * ablationForce), true);
+      } else {
+        const accel = ablationForce / Math.max(8, hitTarget.mass);
+        hitTarget.vx += retroX * accel * dt;
+        hitTarget.vy += retroY * accel * dt;
+      }
+
+      if (Math.random() < 0.55) {
+        this.sparks.push({
+          x: hitTarget.x,
+          y: hitTarget.y,
+          vx: hitTarget.vx - retroX * 22 + (Math.random() - 0.5) * 8,
+          vy: hitTarget.vy - retroY * 22 + (Math.random() - 0.5) * 8,
+          life: 0.22,
+          maxLife: 0.22,
+          color: '#e879f9',
+          size: 2.1,
+        });
+      }
+
+      if (!hitTarget.ejectedCreditGiven) {
+        const perigeeAlt = this.computePerigeeAltitude(hitTarget.x, hitTarget.y, hitTarget.vx, hitTarget.vy);
+        if (perigeeAlt < this.scaleCfg.atmosphereHeight * 0.78) {
+          this.creditDeorbitedDebris(hitTarget);
+          sfx.playEjectPing();
+          this.pushToast(
+            `Laser ablation nudged ${hitTarget.catalog?.catalogId ?? hitTarget.material} into re-entry!`,
+            'good'
+          );
+        }
+      }
+    }
+  }
+
   private runAutoPointDefense(
     mount: { x: number; y: number; range: number; cooldown: number },
     craftPos: { x: number; y: number },
@@ -2856,8 +3367,9 @@ export class FlightSimulation {
 
     for (const d of this.debris) {
       if (d.removed || !d.body) continue;
-      // Don't shoot debris we are actively pulling with the tractor beam!
+      // Don't shoot debris we are actively pulling with the tractor beam or cable harpoon!
       if (this.tractorTarget && d.id === this.tractorTarget.id) continue;
+      if (this.grappleState?.target && d.id === this.grappleState.target.id) continue;
 
       const rx = d.x - craftPos.x;
       const ry = d.y - craftPos.y;
@@ -3950,7 +4462,7 @@ export class FlightSimulation {
 
     const craftPos = this.getCraftWorldPos();
     const craftVel = this.getCraftWorldVel();
-    const stats = computeCraftStats(this.blueprint, this.scaleCfg);
+    const stats = computeCraftStats(this.blueprint, this.scaleCfg, this.stateRef.unlockedTechIds);
 
     // Collect any debris physically trapped inside/riding along with the scoop at touchdown!
     const catalogReturned: CatalogEntry[] = [];
@@ -4012,6 +4524,7 @@ export class FlightSimulation {
     if (outcome === 'landed') {
       researchEarned += Math.floor((this.microCaptured + this.smallCaptured) * 0.7 + this.dustCaptured * 0.12);
     }
+    researchEarned = Math.round(researchEarned * this.passives.discoveryRpMul);
 
     let salvageEarnings = 0;
     let partReuseRefund = 0;
@@ -4026,16 +4539,17 @@ export class FlightSimulation {
       if (landingZone.kind === 'ocean' && !stats.hasSealedBay && rawSalvage + catalogBonus > 0) {
         saltwaterPenalty = Math.round((rawSalvage + catalogBonus) * (1 - landingZone.salvageMultiplier));
       }
-      recoveryCost = landingZone.recoveryFee;
+      recoveryCost = Math.round(landingZone.recoveryFee * this.passives.recoveryFeeMul);
       restrictedFine = landingZone.finePerImpact;
       // Per-fixture refurbishment refund: worn cork costs cork replacement, broken wings refund $0,
-      // and undamaged rocket stages keep full refurbishment reuse!
+      // and undamaged rocket stages keep full refurbishment reuse (boosted by Recovery Logistics)!
+      const effectiveReuseRatio = Math.min(0.98, landingZone.partReuseRatio + this.passives.partReuseBonus);
       if (this.launchCostPaid > 0) {
         let rawRefund = 0;
         for (const f of this.fixtures) {
           if (f.meta.broken) continue;
           const hpFrac = Math.max(0, Math.min(1, f.meta.hp / Math.max(1, f.meta.maxHp)));
-          rawRefund += f.meta.unitCost * landingZone.partReuseRatio * hpFrac;
+          rawRefund += f.meta.unitCost * effectiveReuseRatio * hpFrac;
         }
         partReuseRefund = Math.min(this.launchCostPaid, Math.round(rawRefund));
       }
@@ -4147,6 +4661,8 @@ export class FlightSimulation {
       targetShellId: targetShell,
       corkWornAway: this.corkWornAway,
       conjunctionsPrevented: this.conjunctionsPrevented,
+      grappleCatches: this.grappleCatches,
+      thermalWarningSurvived: this.thermalWarningSurvived && outcome === 'landed',
       moonDiscoveredNow: this.moonDiscoveredNow,
       ringCleanupGained: { ...this.ringCleanupGained },
     };

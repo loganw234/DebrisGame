@@ -14,7 +14,7 @@ import {
   createIncidentNewspaper,
   evaluateMissionNewspaper,
 } from './game/newspaper';
-import { createStarterScoopBlueprint } from './game/parts';
+import { createStarterScoopBlueprint, getUnlockedPassives } from './game/parts';
 import { preloadAllSprites, UI_ICONS } from './game/svgAssets';
 import {
   createEmptyTutorialBlueprint,
@@ -103,6 +103,7 @@ function createFreshState(): GameState {
     research: 0,
     missionCount: 0,
     unlockedTechIds: [],
+    fieldMilestones: [],
     recoveredCatalog: [],
     persistentPlayerDebris: [],
     contracts: createInitialContracts(now),
@@ -213,6 +214,7 @@ function loadState(): GameState {
       ringCleanup: mergedCleanup,
       newspapers: hydratedPapers,
       seenStoryEvents: parsed.seenStoryEvents ?? [],
+      fieldMilestones: parsed.fieldMilestones ?? [],
       introSeen: parsed.introSeen ?? missionCount > 0,
       tutorialStep: parsed.tutorialStep ?? (missionCount > 0 || hydratedBp.parts.length >= 4 ? 'completed' : 'build_pod'),
       victoryTriggered: Boolean(parsed.victoryTriggered),
@@ -437,9 +439,10 @@ class DebrisGameApp {
   private startAutomationTicker(): void {
     this.autoInterval = window.setInterval(() => {
       let changed = false;
+      const passives = getUnlockedPassives(this.state.unlockedTechIds);
       for (const site of this.state.launchSites) {
         if (!site.unlocked || !site.active || site.paused) continue;
-        site.cycleProgressSec += 1;
+        site.cycleProgressSec += 1 * passives.fleetCycleSpeedMul;
         if (site.cycleProgressSec >= site.cycleDurationSec) {
           site.cycleProgressSec = 0;
           this.state.cash += site.provenCashPerCycle;
@@ -448,7 +451,10 @@ class DebrisGameApp {
           this.state.kesslerIndex = Math.max(2, this.state.kesslerIndex - 0.5);
           const band = site.assignedTargetShellId ?? 'vleo';
           this.state.ringCleanup = this.state.ringCleanup ?? createDefaultRingCleanup();
-          this.state.ringCleanup[band] = Math.min(100, (this.state.ringCleanup[band] ?? 0) + 1.4);
+          this.state.ringCleanup[band] = Math.min(
+            100,
+            (this.state.ringCleanup[band] ?? 0) + 1.4 * passives.fleetCleanupMul
+          );
           changed = true;
         }
       }
@@ -688,7 +694,11 @@ class DebrisGameApp {
       }
       return;
     }
-    const stats = computeCraftStats(this.state.currentBlueprint, this.state.scaleConfig);
+    const stats = computeCraftStats(
+      this.state.currentBlueprint,
+      this.state.scaleConfig,
+      this.state.unlockedTechIds
+    );
     if (!stats.hasPod || !stats.hasEngine || stats.totalCost > this.state.cash) {
       this.mountScreen('flightplan');
       return;
@@ -828,6 +838,19 @@ class DebrisGameApp {
         this.state.provenShellIds.push(s.targetShellId);
       }
     }
+
+    // Record Field-Data Research Milestones earned on this mission (discounts matching Tech Tree nodes!)
+    this.state.fieldMilestones = this.state.fieldMilestones ?? [];
+    const addFieldMilestone = (id: string) => {
+      if (!this.state.fieldMilestones!.includes(id)) {
+        this.state.fieldMilestones!.push(id);
+      }
+    };
+    if (s.outcome === 'landed') addFieldMilestone('safe_landing');
+    if (s.corkWornAway) addFieldMilestone('cork_worn');
+    if ((s.grappleCatches ?? 0) > 0) addFieldMilestone('grapple_catch');
+    if ((s.conjunctionsPrevented ?? 0) > 0) addFieldMilestone('conjunction_prevented');
+    if (s.thermalWarningSurvived) addFieldMilestone('thermal_survived');
 
     // Accumulate persistent per-ring cleanup progression (0..100%)
     this.state.ringCleanup = {
