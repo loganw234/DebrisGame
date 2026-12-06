@@ -1,5 +1,5 @@
 import * as planck from 'planck';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CURATED_ARTIFACTS,
   getCatalogEntryByNumber,
@@ -808,80 +808,96 @@ describe('DebrisGame core physics & catalog', () => {
   });
 
   it('makes outer orbital rings (SSO-X / GEO) lethal to unarmored starter craft while Whipple/Bulkheads mitigate damage', () => {
-    const stateStarter = makeTestState('compact');
-    stateStarter.currentFlightPlan.stayInLowestRing = false;
-    stateStarter.currentFlightPlan.targetShellId = 'geo';
-    const simStarter = new FlightSimulation(stateStarter);
-    simStarter.guidanceEnabled = false;
-    simStarter.autoDefenseEnabled = false;
-    simStarter.launched = true;
-    // Place starter craft directly into GEO graveyard
-    simStarter.originY = stateStarter.scaleConfig.planetRadius + stateStarter.scaleConfig.shells[4].targetAlt;
-    simStarter.debris = [];
+    const makeSeededRng = (seedStart: number) => {
+      let s = seedStart;
+      return () => {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return s / 0x100000000;
+      };
+    };
 
-    const startHullStarter = simStarter.getHullHealthRatio();
-    const startDebrisCount = simStarter.debris.length;
-    for (let i = 0; i < 6 * 60; i++) {
-      simStarter.step(1 / 60, {
-        throttleUp: false,
-        throttleDown: false,
-        rotateLeft: false,
-        rotateRight: false,
-        fireGun: false,
-        magnetActive: false,
-        aimWorldX: 0,
-        aimWorldY: 4000,
-      });
-    }
-    const starterDamageTaken = startHullStarter - simStarter.getHullHealthRatio();
-    expect(starterDamageTaken).toBeGreaterThan(0.05); // unarmored starter craft is rapidly shredded
-    expect(simStarter.debris.length).toBeGreaterThan(startDebrisCount); // cross-orbit hypervelocity bolts spawned!
+    const randSpy = vi.spyOn(Math, 'random').mockImplementation(makeSeededRng(424242));
+    try {
+      const stateStarter = makeTestState('compact');
+      stateStarter.currentFlightPlan.stayInLowestRing = false;
+      stateStarter.currentFlightPlan.targetShellId = 'geo';
+      const simStarter = new FlightSimulation(stateStarter);
+      simStarter.guidanceEnabled = false;
+      simStarter.autoDefenseEnabled = false;
+      simStarter.launched = true;
+      // Place starter craft directly into GEO graveyard
+      simStarter.originY = stateStarter.scaleConfig.planetRadius + stateStarter.scaleConfig.shells[4].targetAlt;
+      simStarter.debris = [];
 
-    // Compare with Whipple + Bulkhead + Rotary PD armored craft (all structurally attached!)
-    const stateArmored = makeTestState('compact');
-    stateArmored.currentBlueprint.parts.push(
-      { uid: 'arm_bulk', defId: 'bulkhead_2x1', x: 0, y: 3.98, rotation: 0, stage: 1 },
-      { uid: 'arm_pd', defId: 'pd_rotary', x: 1.3, y: 2.2, rotation: 0, stage: 1 }
-    );
-    // Anchor symmetric Whipple shields properly from tank p3 flanks to truss tips
-    stateArmored.currentBlueprint.panels.push(
-      {
-        uid: 'arm_whip_r',
-        a: { x: 0.8, y: -1.85 },
-        b: { x: 2.5, y: 5.0 },
-        material: 'whipple',
-        thickness: 0.32,
-      },
-      {
-        uid: 'arm_whip_l',
-        a: { x: -0.8, y: -1.85 },
-        b: { x: -2.5, y: 5.0 },
-        material: 'whipple',
-        thickness: 0.32,
+      const startHullStarter = simStarter.getHullHealthRatio();
+      const startDebrisCount = simStarter.debris.length;
+      for (let i = 0; i < 6 * 60; i++) {
+        simStarter.step(1 / 60, {
+          throttleUp: false,
+          throttleDown: false,
+          rotateLeft: false,
+          rotateRight: false,
+          fireGun: false,
+          magnetActive: false,
+          aimWorldX: 0,
+          aimWorldY: 4000,
+        });
       }
-    );
-    const simArmored = new FlightSimulation(stateArmored);
-    simArmored.guidanceEnabled = false;
-    simArmored.autoDefenseEnabled = true;
-    simArmored.launched = true;
-    simArmored.originY = stateArmored.scaleConfig.planetRadius + stateArmored.scaleConfig.shells[4].targetAlt;
-    simArmored.debris = [];
+      const starterDamageTaken = startHullStarter - simStarter.getHullHealthRatio();
+      expect(starterDamageTaken).toBeGreaterThan(0.05); // unarmored starter craft is rapidly shredded
+      expect(simStarter.debris.length).toBeGreaterThan(startDebrisCount); // cross-orbit hypervelocity bolts spawned!
 
-    const startHullArmored = simArmored.getHullHealthRatio();
-    for (let i = 0; i < 6 * 60; i++) {
-      simArmored.step(1 / 60, {
-        throttleUp: false,
-        throttleDown: false,
-        rotateLeft: false,
-        rotateRight: false,
-        fireGun: false,
-        magnetActive: false,
-        aimWorldX: 0,
-        aimWorldY: 4000,
-      });
+      // Reset to identical RNG stream so armored craft faces the exact same storm!
+      randSpy.mockImplementation(makeSeededRng(424242));
+
+      // Compare with Whipple + Bulkhead + Rotary PD armored craft (all structurally attached!)
+      const stateArmored = makeTestState('compact');
+      stateArmored.currentBlueprint.parts.push(
+        { uid: 'arm_bulk', defId: 'bulkhead_2x1', x: 0, y: 3.98, rotation: 0, stage: 1 },
+        { uid: 'arm_pd', defId: 'pd_rotary', x: 1.3, y: 2.2, rotation: 0, stage: 1 }
+      );
+      // Anchor symmetric Whipple shields properly from tank p3 flanks to truss tips
+      stateArmored.currentBlueprint.panels.push(
+        {
+          uid: 'arm_whip_r',
+          a: { x: 0.8, y: -1.85 },
+          b: { x: 2.5, y: 5.0 },
+          material: 'whipple',
+          thickness: 0.32,
+        },
+        {
+          uid: 'arm_whip_l',
+          a: { x: -0.8, y: -1.85 },
+          b: { x: -2.5, y: 5.0 },
+          material: 'whipple',
+          thickness: 0.32,
+        }
+      );
+      const simArmored = new FlightSimulation(stateArmored);
+      simArmored.guidanceEnabled = false;
+      simArmored.autoDefenseEnabled = true;
+      simArmored.launched = true;
+      simArmored.originY = stateArmored.scaleConfig.planetRadius + stateArmored.scaleConfig.shells[4].targetAlt;
+      simArmored.debris = [];
+
+      const startHullArmored = simArmored.getHullHealthRatio();
+      for (let i = 0; i < 6 * 60; i++) {
+        simArmored.step(1 / 60, {
+          throttleUp: false,
+          throttleDown: false,
+          rotateLeft: false,
+          rotateRight: false,
+          fireGun: false,
+          magnetActive: false,
+          aimWorldX: 0,
+          aimWorldY: 4000,
+        });
+      }
+      const armoredDamageTaken = startHullArmored - simArmored.getHullHealthRatio();
+      expect(armoredDamageTaken).toBeLessThan(starterDamageTaken * 0.5);
+    } finally {
+      randSpy.mockRestore();
     }
-    const armoredDamageTaken = startHullArmored - simArmored.getHullHealthRatio();
-    expect(armoredDamageTaken).toBeLessThan(starterDamageTaken * 0.5);
   });
 
   it('scales moving debris trail length and color tier smoothly by relative speed', () => {

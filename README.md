@@ -4,6 +4,8 @@
 
 A 2D browser-based physics orbital-cleanup game combining KSP-style modular & freeform craft construction, interactive orbital flightplanning, floating-origin Box2D debris physics, real-world space-history museum curation, autonomous blueprinted fleets, and a reactive newspaper that prints front-page headlines and telephoto snapshots from your actual flights.
 
+**Play Live (GitHub Pages):** https://loganw234.github.io/DebrisGame/
+
 ![DebrisGame Orbital Debris Map](docs/media/orbital_map.png)
 
 ---
