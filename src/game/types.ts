@@ -274,6 +274,7 @@ export interface RecoveredCatalogRecord {
   realOrbitNote?: string;
   educationalFact?: string;
   comedicNote?: string;
+  gazetteHeadline?: string;
   method: CatalogRecoveryMethod;
   rewardCash: number;
   rewardResearch: number;
@@ -311,8 +312,9 @@ export interface ActiveContract {
   rewardResearch: number;
   completed: boolean;
   source?: 'agency' | 'museum';
+  remainingLaunches?: number; // expires after N completed launches (zero penalty!)
   acceptedAtMs?: number;
-  expiresAtMs?: number; // 1 hour realtime expiration (no penalty on expiry!)
+  expiresAtMs?: number; // legacy field retained for save migration
   offerExpiresAtMs?: number;
 }
 
@@ -349,6 +351,45 @@ export interface NewspaperIssue {
   snapshotDataUrl?: string;
   snapshotCaption?: string;
   read?: boolean;
+}
+
+export interface FixtureCatchRecord {
+  uid: string;
+  kind: 'part' | 'panel' | 'truss';
+  defId?: string;
+  material?: PanelMaterialId;
+  label: string;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rotation: number;
+  a?: { x: number; y: number };
+  b?: { x: number; y: number };
+  thickness?: number;
+  broken: boolean;
+  hp: number;
+  maxHp: number;
+  dustCount: number;
+  microCount: number;
+  smallCount: number;
+  bouncedCount: number;
+}
+
+export interface BounceEscapeEvent {
+  lx: number;
+  ly: number;
+  outVx: number;
+  outVy: number;
+  tier: DebrisTier;
+  reason: 'too_fast' | 'hard_surface' | 'saturated';
+}
+
+export interface CatchMapSummary {
+  fixtures: FixtureCatchRecord[];
+  bounces: BounceEscapeEvent[];
+  securedViaWinch: number;
+  clampedCount: number;
 }
 
 export interface MissionSummary {
@@ -389,6 +430,10 @@ export interface MissionSummary {
   conjunctionsPrevented: number;
   grappleCatches?: number;
   thermalWarningSurvived?: boolean;
+  paintFleckEmbedded?: boolean;
+  wornCorkReturned?: boolean;
+  ownWreckReturned?: boolean;
+  catchMap?: CatchMapSummary;
   moonDiscoveredNow: boolean;
   ringCleanupGained: Record<string, number>;
   snapshotDataUrl?: string;
@@ -413,10 +458,17 @@ export type ColorblindMode = 'none' | 'deuteranopia' | 'protanopia' | 'tritanopi
 
 export interface AccessibilitySettings {
   autoGrabEnabled: boolean; // Auto-fire Harpoon / Magnet on eligible targets smaller than the ship
+  autoDeployTactical: boolean; // Auto-deploy Drag-Sail [V] or Capture Net [N] on urgent conjunctions / relics
+  autoSlowOnRelic: boolean; // Gently ease to 0.5x for 3s when a ★ Museum Relic or Conjunction approaches
+  slowMoToggleMode: boolean; // Tap [Shift] (or HUD button) to toggle 0.25x Slow-Mo instead of holding
   screenShakeIntensity: number; // 0..1 multiplier for camera shake (0 = off)
   reducedMotion: boolean; // Reduces camera zoom-lunge, shake, pulsing animations & flash effects
   simpleHud: boolean; // Lower-density flight HUD showing core instruments & actions
   colorblindMode: ColorblindMode; // Accessible palette across UI & flight canvas
+  uiScale: number; // 0.9 .. 1.25 global UI readability scale
+  readableFont: boolean; // Clean spaced sans-serif telemetry instead of dense monospace
+  visualAudioCues: boolean; // On-screen directional caption pills for warning chimes & latches
+  physicsTolerance: number; // 0.5 (Hardcore) .. 1.5 (Relaxed) landing impact & cork-wear forgiveness
 }
 
 export interface GameState {

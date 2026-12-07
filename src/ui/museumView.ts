@@ -1,5 +1,10 @@
-import { CURATED_ARTIFACTS, getCuratedArtifactById, MOON_DUST_EXHIBIT } from '../game/catalog';
-import { CONTRACT_DURATION_MS } from '../game/contracts';
+import {
+  CURATED_ARTIFACTS,
+  getCuratedArtifactById,
+  MOON_DUST_EXHIBIT,
+  TEACHING_RELICS,
+} from '../game/catalog';
+import { MUSEUM_CONTRACT_LAUNCHES } from '../game/contracts';
 import { getDebrisSvgMarkup, UI_ICONS } from '../game/svgAssets';
 import { ActiveContract, CatalogEntry, GameState, RecoveredCatalogRecord } from '../game/types';
 
@@ -62,8 +67,8 @@ export function createNextMuseumContract(state: GameState): ActiveContract | nul
       rewardResearch: 32,
       completed: false,
       source: 'museum',
+      remainingLaunches: MUSEUM_CONTRACT_LAUNCHES,
       acceptedAtMs: nowMs,
-      expiresAtMs: nowMs + CONTRACT_DURATION_MS,
     };
   }
 
@@ -82,8 +87,8 @@ export function createNextMuseumContract(state: GameState): ActiveContract | nul
     rewardResearch: Math.round(pick.researchValue * 0.75 + 12),
     completed: false,
     source: 'museum',
+    remainingLaunches: MUSEUM_CONTRACT_LAUNCHES,
     acceptedAtMs: nowMs,
-    expiresAtMs: nowMs + CONTRACT_DURATION_MS,
   };
 }
 
@@ -101,11 +106,45 @@ export function renderMuseumView(
       recordMap.set(r.catalogId, r);
     }
 
-    // Include the secret Lunar Oddity ("Moon Dust? — Probably") only once discovered so there are zero spoilers!
+    // Include the Early Teaching Relics + secret Lunar Oddity ("Moon Dust? — Probably") once discovered!
+    const teachingUnlocked = TEACHING_RELICS.filter((t) => recordMap.has(t.catalogId)).length;
     const visibleCurated: CatalogEntry[] =
       state.moonDiscovered || recordMap.has(MOON_DUST_EXHIBIT.catalogId)
         ? [...CURATED_ARTIFACTS, MOON_DUST_EXHIBIT]
         : CURATED_ARTIFACTS;
+
+    const teachingCardsHtml = TEACHING_RELICS.map((art) => {
+      const rec = recordMap.get(art.catalogId);
+      const earned = rec?.method === 'museum';
+      const verbHintMap: Record<string, string> = {
+        'EDU-0001': 'Verb: Sweep & Return — Land safely with any cork dust swept from VLEO.',
+        'EDU-0002': 'Verb: Course Nudge — Nudge off centerline in VLEO to embed the marked Paint Fleck in cork.',
+        'EDU-0003': 'Verb: Wear & Refurbish — Return home with a visibly worn cork pad (<55% HP).',
+        'EDU-0004': 'Verb: Clean Your Own Mess — Recover a fragment of your own PLY-#### wreck.',
+      };
+      return `
+        <div class="card ${earned ? 'unlocked' : ''}" style="border-color:${earned ? 'rgba(60,227,150,0.52)' : 'rgba(56,217,245,0.28)'};">
+          <div style="display:flex;gap:9px;align-items:center;">
+            <div class="part-thumb" style="width:44px;height:44px;flex:none;opacity:${earned ? 1 : 0.45};">${getDebrisSvgMarkup(art.shape)}</div>
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                <span class="mono val-cyan" style="font-size:10px;">${art.catalogId}</span>
+                <span class="badge ${earned ? 'green' : 'amber'}">${earned ? 'ON DISPLAY' : 'FIELD GOAL'}</span>
+              </div>
+              <strong style="font-size:12.5px;">${art.name}</strong>
+            </div>
+          </div>
+          <div class="part-desc" style="font-size:11px;">${earned ? art.story : verbHintMap[art.catalogId] ?? art.story}</div>
+          ${
+            earned && rec?.gazetteHeadline
+              ? `<div class="museum-quirk" style="font-size:10.5px;margin-top:2px;"><strong>Gazette Clipping:</strong> “${rec.gazetteHeadline}”</div>`
+              : earned && art.comedicNote
+                ? `<div class="museum-quirk" style="font-size:10.5px;margin-top:2px;">“${art.comedicNote}”</div>`
+                : ''
+          }
+        </div>
+      `;
+    }).join('');
 
     const exhibitedCurated = visibleCurated.filter(
       (a) => recordMap.get(a.catalogId)?.method === 'museum'
@@ -254,6 +293,15 @@ export function renderMuseumView(
             </div>
             <span class="mono" style="font-size:11px;color:var(--amber);">${pctCurated}% Curated Hall Complete (${allExhibitedRecords.length} total exhibits)</span>
           </div>
+        </div>
+
+        <!-- Early Field Milestones (4 Teaching Relics) -->
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+            <div class="section-title" style="font-size:13px;margin:0;">First-Steps Gallery — Field Craft Milestones (${teachingUnlocked} / ${TEACHING_RELICS.length})</div>
+            <span class="mono muted" style="font-size:10.5px;">Each early relic teaches one core cleanup skill — no late-game tech required!</span>
+          </div>
+          <div class="card-grid">${teachingCardsHtml}</div>
         </div>
 
         <!-- Curator's Acquisition Wing (Museum Contracts Hook) -->

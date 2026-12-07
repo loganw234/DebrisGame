@@ -80,7 +80,10 @@ export class FlightView {
   private elFeed!: HTMLElement;
   private elWarpBtn!: HTMLButtonElement;
   private elWarpVal!: HTMLElement;
+  private elSlowBtn!: HTMLButtonElement;
   private elPauseBtn!: HTMLButtonElement;
+  private elAudioCues!: HTMLElement;
+  private slowMoToggled = false;
   private elStageBtn!: HTMLButtonElement;
   private elGuidanceBtn!: HTMLButtonElement;
   private elSasBtn!: HTMLButtonElement;
@@ -210,6 +213,7 @@ export class FlightView {
               <div id="hud-tutorial-flight" style="display:${guided ? 'block' : 'none'};pointer-events:auto;"></div>
               <div class="conjunction-banner" id="hud-conjunction-banner" style="display:none;"></div>
               <div class="fleet-status-pill" id="hud-fleet-pill" style="display:none;"></div>
+              <div class="audio-cue-stack" id="hud-audio-cues"></div>
               <div class="hud-feed" id="hud-feed"></div>
             </div>
 
@@ -247,7 +251,8 @@ export class FlightView {
                 <button class="btn" id="btn-cam-map">${simple ? 'Map [M]' : '3: Map [M]'}</button>
                 <button class="btn" id="btn-target" style="${guided ? 'display:none;' : ''}" title="Cycle Target Lock [T] (or click tracked object on Map)">${UI_ICONS.target}<span>Target [T]</span></button>
                 <button class="btn" id="btn-pause" title="Toggle Tactical Pause [Space]">⏸ Pause [Space]</button>
-                <button class="btn" id="btn-warp" title="Cycle Time Warp [.] · Hold [Shift] for 0.25× Slow-Mo">Warp <span id="hud-warp">1x</span></button>
+                <button class="btn" id="btn-slowmo" title="Toggle 0.25× Precision Slow-Mo (or hold/tap [Shift])">⏱ 0.25×</button>
+                <button class="btn" id="btn-warp" title="Cycle Time Warp [.]">Warp <span id="hud-warp">1x</span></button>
                 ${guided ? `<button class="btn" id="btn-show-full-hud" style="margin-left:auto;font-size:10px;">Full HUD</button>` : ''}
               </div>
               <div class="btn-row" id="hud-adv-actions-row" style="margin-bottom:6px;${guided ? 'display:none;' : ''}">
@@ -290,8 +295,10 @@ export class FlightView {
     this.elHaul = this.root.querySelector('#hud-haul')!;
     this.elPredZone = this.root.querySelector('#hud-pred-zone')!;
     this.elFeed = this.root.querySelector('#hud-feed')!;
+    this.elAudioCues = this.root.querySelector('#hud-audio-cues')!;
     this.elWarpBtn = this.root.querySelector('#btn-warp') as HTMLButtonElement;
     this.elWarpVal = this.root.querySelector('#hud-warp')!;
+    this.elSlowBtn = this.root.querySelector('#btn-slowmo') as HTMLButtonElement;
     this.elPauseBtn = this.root.querySelector('#btn-pause') as HTMLButtonElement;
     this.elStageBtn = this.root.querySelector('#btn-stage') as HTMLButtonElement;
     this.elGuidanceBtn = this.root.querySelector('#btn-guidance') as HTMLButtonElement;
@@ -361,6 +368,10 @@ export class FlightView {
         }
         this.sim.togglePause();
       }
+      return;
+    }
+    if (k === 'shift' && !e.repeat && getAccessibility(this.state).slowMoToggleMode) {
+      this.slowMoToggled = !this.slowMoToggled;
       return;
     }
     if (k === 'x') this.sim.throttle = 0;
@@ -459,6 +470,10 @@ export class FlightView {
     this.elPauseBtn.addEventListener('click', () => {
       this.elPauseBtn.blur();
       this.sim.togglePause();
+    });
+    this.elSlowBtn.addEventListener('click', () => {
+      this.elSlowBtn.blur();
+      this.slowMoToggled = !this.slowMoToggled;
     });
     this.elWarpBtn.addEventListener('click', () => this.cycleTimeWarp());
     this.elStageBtn.addEventListener('click', () => this.sim.triggerNextStage());
@@ -656,6 +671,10 @@ export class FlightView {
       this.pxPerMeter += (desiredZoom - this.pxPerMeter) * Math.min(1, dt * zoomLerp);
 
       const aim = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
+      const useToggleSlow = accNow.slowMoToggleMode;
+      const slowActive = useToggleSlow
+        ? this.slowMoToggled
+        : this.slowMoToggled || this.keys.has('shift');
       const input: FlightInput = {
         throttleUp: this.keys.has('w') || this.keys.has('arrowup'),
         throttleDown: this.keys.has('s') || this.keys.has('arrowdown'),
@@ -664,7 +683,7 @@ export class FlightView {
         fireGun: this.mouseDownLeft && this.camMode !== 'map',
         magnetActive: this.mouseDownRight || this.keys.has('e'),
         grappleActive: this.keys.has('e'),
-        slowMode: this.keys.has('shift'),
+        slowMode: slowActive,
         aimWorldX: aim.x,
         aimWorldY: aim.y,
       };
@@ -978,14 +997,28 @@ export class FlightView {
       this.elFleetPill.style.display = 'none';
     }
 
+    // Visual Audio Cues / Sound Captions when enabled
+    if (acc.visualAudioCues && this.sim.audioCues.length > 0) {
+      this.elAudioCues.innerHTML = this.sim.audioCues
+        .map((c) => `<div class="audio-cue-pill ${c.tone}"><span>🔊 ${c.icon}</span><span>${c.text}</span></div>`)
+        .join('');
+    } else {
+      this.elAudioCues.innerHTML = '';
+    }
+
     // Pause & Slow-Mo HUD controls state
     this.elPauseBtn.className = `btn ${this.sim.paused ? 'amber' : ''}`;
     this.elPauseBtn.textContent = this.sim.paused ? '▶ Resume [Space]' : '⏸ Pause [Space]';
+    this.elSlowBtn.className = `btn ${this.sim.slowModeActive ? 'primary' : ''}`;
+    this.elSlowBtn.textContent = this.sim.slowModeActive ? '⏱ 0.25× ON' : '⏱ 0.25×';
     if (this.sim.paused) {
       this.elWarpVal.textContent = '0x';
       this.elWarpBtn.className = 'btn';
     } else if (this.sim.slowModeActive) {
       this.elWarpVal.textContent = '0.25x';
+      this.elWarpBtn.className = 'btn primary';
+    } else if (this.sim.autoSlowRemainingSec > 0) {
+      this.elWarpVal.textContent = '0.5x';
       this.elWarpBtn.className = 'btn primary';
     } else {
       this.elWarpVal.textContent = `${this.sim.timeWarp}x`;
@@ -2042,15 +2075,16 @@ export class FlightView {
     // 11. Top-Right Embedded Mini-Orbit Radar Inset (always gives planet-wide orientation!)
     this.drawMiniRadar(ctx, w - 104, 104, 84);
 
-    // 12. Tactical Pause [Space] & Precision 0.25x Slow-Mo [Shift] Overlay
-    if (this.sim.paused || this.sim.slowModeActive) {
+    // 12. Tactical Pause [Space], Precision 0.25x Slow-Mo [Shift] & Gentle 0.5x Auto-Slow Overlay
+    if (this.sim.paused || this.sim.slowModeActive || this.sim.autoSlowRemainingSec > 0) {
       ctx.save();
       const isPaused = this.sim.paused;
-      const accent = isPaused ? pal.warn : pal.cyan;
+      const isManualSlow = !isPaused && this.sim.slowModeActive;
+      const accent = isPaused ? pal.warn : isManualSlow ? pal.cyan : pal.violet;
 
       // Subtle viewport frame glow so time-dilation state is unmistakable without blocking view
       ctx.strokeStyle = accent;
-      ctx.globalAlpha = isPaused ? 0.55 : 0.35;
+      ctx.globalAlpha = isPaused ? 0.55 : isManualSlow ? 0.35 : 0.24;
       ctx.lineWidth = isPaused ? 4 : 3;
       ctx.strokeRect(2, 2, w - 4, h - 4);
       ctx.globalAlpha = 1;
@@ -2060,9 +2094,12 @@ export class FlightView {
         ctx.fillRect(0, 0, w, h);
       }
 
+      const slowHint = acc.slowMoToggleMode ? 'TAP SHIFT OR 0.25×' : 'HOLD SHIFT OR 0.25×';
       const pillText = isPaused
         ? '⏸ PAUSED · [SPACE] RESUME · ZOOM, MAP [M] & TARGET [T] ACTIVE'
-        : '⏱ SLOW-MO · 0.25× PRECISION TIME (HOLD SHIFT)';
+        : isManualSlow
+          ? `⏱ SLOW-MO · 0.25× PRECISION TIME (${slowHint})`
+          : `★ AUTO-SLOW · 0.5× (${this.sim.autoSlowReason || 'RELIC APPROACH'})`;
       ctx.font = '700 11px "Cascadia Code", monospace';
       const pillW = Math.min(w - 32, Math.max(260, ctx.measureText(pillText).width + 32));
       const pillX = (w - pillW) * 0.5;
@@ -2685,6 +2722,60 @@ export class FlightView {
       `
       : '';
 
+    const catchMapHtml = s.catchMap
+      ? (() => {
+          const cm = s.catchMap;
+          const totalCaughtPanels = cm.fixtures.reduce(
+            (sum, f) => sum + f.dustCount + f.microCount + f.smallCount,
+            0
+          );
+          const totalBounced = cm.bounces.length;
+          const shearedCount = cm.fixtures.filter((f) => f.broken).length;
+          const topCollector = cm.fixtures
+            .slice()
+            .sort(
+              (a, b) =>
+                b.dustCount + b.microCount * 4 + b.smallCount * 6 -
+                (a.dustCount + a.microCount * 4 + a.smallCount * 6)
+            )[0];
+          const topScore = topCollector
+            ? topCollector.dustCount + topCollector.microCount + topCollector.smallCount
+            : 0;
+          const hardBounces = cm.bounces.filter((b) => b.reason === 'hard_surface').length;
+          const fastBounces = cm.bounces.filter((b) => b.reason === 'too_fast').length;
+          const satBounces = cm.bounces.filter((b) => b.reason === 'saturated').length;
+
+          let tip = 'Balanced catch profile — experiment with angled wings or aerogel to sweep even more!';
+          if (shearedCount > 0) {
+            tip = `${shearedCount} segment${shearedCount > 1 ? 's' : ''} sheared off — brace wide wings with trusses, upgrade to Reinforced Cork, or run a Shake Test on the bench!`;
+          } else if (hardBounces >= 2) {
+            tip = `${hardBounces} objects bounced off hard metal surfaces — add cork/aerogel panels over exposed flanks to trap them!`;
+          } else if (fastBounces >= 2) {
+            tip = `${fastBounces} fragments hit too fast to embed — match orbital speed closer to the green envelope or add Aerogel!`;
+          } else if (satBounces >= 1) {
+            tip = `A capture panel saturated full — add thicker panels or extra scoop surface area!`;
+          } else if (topCollector && topScore > 0) {
+            tip = `Top earner: ${topCollector.label} (${topCollector.dustCount} dust · ${topCollector.microCount + topCollector.smallCount} fragments)${totalBounced === 0 ? ' · Zero escapes!' : ''}`;
+          }
+
+          return `
+            <div class="panel-section">
+              <div class="section-title">
+                <span>Post-Flight Catch Map (Shape Feedback)</span>
+                <span class="mono muted" style="font-size:10px;">${totalCaughtPanels} caught · ${totalBounced} bounced${cm.securedViaWinch > 0 ? ` · ${cm.securedViaWinch} winch` : ''}</span>
+              </div>
+              <canvas id="deb-catch-map" width="460" height="215" style="width:100%;height:auto;border:1px solid var(--border);border-radius:5px;background:#07111c;display:block;"></canvas>
+              <div class="cb-swatch-row mono" style="margin-top:6px;font-size:10px;">
+                <span class="cb-swatch"><i style="background:var(--green);"></i> Caught Dust/Scrap</span>
+                <span class="cb-swatch"><i style="background:var(--amber);"></i> High Wear</span>
+                <span class="cb-swatch"><i style="background:var(--red);"></i> Bounced ↗ / Sheared ✕</span>
+              </div>
+              <div class="part-desc" style="margin-top:5px;color:var(--cyan);">💡 <strong>Builder Note:</strong> ${tip}</div>
+            </div>
+          `;
+        })()
+      : '';
+
     const canAutomateSite =
       s.eligibleForAutomation && this.state.launchSites.some((ls) => ls.unlocked && ls.id !== 'pad_home');
 
@@ -2703,6 +2794,7 @@ export class FlightView {
           ${museumBannerHtml}
           ${moonBannerHtml}
           ${plyHtml}
+          ${catchMapHtml}
 
           <div class="panel-section">
             <div class="section-title">Flight &amp; Recovery Breakdown</div>
@@ -2769,6 +2861,11 @@ export class FlightView {
     `;
 
     host.querySelector('#deb-relaunch')!.addEventListener('click', () => this.callbacks.onRelaunch());
+    const catchCanvas = host.querySelector('#deb-catch-map') as HTMLCanvasElement | null;
+    if (catchCanvas && s.catchMap) {
+      this.drawCatchMapCanvas(catchCanvas, s);
+    }
+
     host.querySelector('#deb-builder')!.addEventListener('click', () => this.callbacks.onReturnToBuilder());
     const newsBtn = host.querySelector('#deb-news');
     if (newsBtn && this.callbacks.onReadNewspaper) {
@@ -2786,5 +2883,188 @@ export class FlightView {
         (autoBtn as HTMLButtonElement).disabled = true;
       });
     }
+  }
+
+  /**
+   * Renders the Post-Flight Catch Map schematic on the debrief modal:
+   * - Highlights every panel/part by what it caught (dust + embedded fragments)
+   * - Draws dashed crimson deflection arrows where debris bounced off & escaped
+   * - Marks sheared segments clearly so players immediately know how to iterate in Builder!
+   */
+  private drawCatchMapCanvas(canvas: HTMLCanvasElement, s: MissionSummary): void {
+    const cm = s.catchMap;
+    if (!cm || cm.fixtures.length === 0) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const pal = getColorblindPalette(getAccessibility(this.state).colorblindMode);
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Compute tight bounding box across all fixtures & bounce events
+    let minX = -2;
+    let maxX = 2;
+    let minY = -2;
+    let maxY = 2;
+    for (const f of cm.fixtures) {
+      if (f.a && f.b) {
+        minX = Math.min(minX, f.a.x, f.b.x);
+        maxX = Math.max(maxX, f.a.x, f.b.x);
+        minY = Math.min(minY, f.a.y, f.b.y);
+        maxY = Math.max(maxY, f.a.y, f.b.y);
+      } else {
+        minX = Math.min(minX, f.cx - f.w * 0.5);
+        maxX = Math.max(maxX, f.cx + f.w * 0.5);
+        minY = Math.min(minY, f.cy - f.h * 0.5);
+        maxY = Math.max(maxY, f.cy + f.h * 0.5);
+      }
+    }
+    for (const b of cm.bounces) {
+      minX = Math.min(minX, b.lx - 0.6);
+      maxX = Math.max(maxX, b.lx + 0.6);
+      minY = Math.min(minY, b.ly - 0.6);
+      maxY = Math.max(maxY, b.ly + 0.6);
+    }
+
+    const spanX = Math.max(3.5, maxX - minX + 1.8);
+    const spanY = Math.max(3.5, maxY - minY + 1.8);
+    const ppm = Math.min((w - 40) / spanX, (h - 32) / spanY, 34);
+    const midX = (minX + maxX) * 0.5;
+    const midY = (minY + maxY) * 0.5;
+    const toX = (lx: number) => w * 0.5 + (lx - midX) * ppm;
+    const toY = (ly: number) => h * 0.5 - (ly - midY) * ppm;
+
+    // Subtle blueprint grid
+    ctx.strokeStyle = 'rgba(56, 217, 245, 0.08)';
+    ctx.lineWidth = 1;
+    for (let gx = 0; gx < w; gx += 24) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, h);
+      ctx.stroke();
+    }
+    for (let gy = 0; gy < h; gy += 24) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(w, gy);
+      ctx.stroke();
+    }
+
+    // Draw craft geometry in schematic meters
+    ctx.save();
+    ctx.translate(w * 0.5 - midX * ppm, h * 0.5 + midY * ppm);
+    ctx.scale(ppm, -ppm);
+
+    for (const f of cm.fixtures) {
+      const caught = f.dustCount + f.microCount + f.smallCount;
+      const hpFrac = f.maxHp > 0 ? f.hp / f.maxHp : 1;
+
+      if (f.kind === 'truss' && f.a && f.b) {
+        ctx.save();
+        if (f.broken) ctx.globalAlpha = 0.35;
+        drawSchematicTruss(ctx, f.a.x, f.a.y, f.b.x, f.b.y, f.broken ? pal.bad : undefined);
+        ctx.restore();
+      } else if (f.kind === 'panel' && f.a && f.b && f.material) {
+        ctx.save();
+        if (f.broken) ctx.globalAlpha = 0.35;
+        drawSchematicPanel(ctx, f.a.x, f.a.y, f.b.x, f.b.y, f.thickness ?? 0.25, f.material, 1 - hpFrac);
+        // Catch performance halo
+        if (f.broken || caught > 0 || f.bouncedCount > 0) {
+          ctx.strokeStyle = f.broken ? pal.bad : caught > 0 ? pal.good : pal.warn;
+          ctx.lineWidth = 0.14;
+          if (f.broken) ctx.setLineDash([0.2, 0.15]);
+          ctx.beginPath();
+          ctx.moveTo(f.a.x, f.a.y);
+          ctx.lineTo(f.b.x, f.b.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      } else if (f.kind === 'part' && f.defId) {
+        const def = PARTS[f.defId];
+        if (!def) continue;
+        ctx.save();
+        ctx.translate(f.cx, f.cy);
+        ctx.rotate(f.rotation);
+        ctx.scale(1, -1);
+        ctx.globalAlpha = f.broken ? 0.3 : 0.92;
+        const spr = getPartSprite(def.id);
+        if (spr) {
+          ctx.drawImage(spr, -def.width * 0.5, -def.height * 0.5, def.width, def.height);
+        }
+        if (f.broken) {
+          ctx.strokeStyle = pal.bad;
+          ctx.lineWidth = 0.1;
+          ctx.setLineDash([0.18, 0.14]);
+          ctx.strokeRect(-def.width * 0.5 - 0.06, -def.height * 0.5 - 0.06, def.width + 0.12, def.height + 0.12);
+          ctx.setLineDash([]);
+        } else if (caught > 0) {
+          ctx.strokeStyle = hpFrac < 0.55 ? pal.warn : pal.good;
+          ctx.lineWidth = 0.11;
+          ctx.strokeRect(-def.width * 0.5 - 0.06, -def.height * 0.5 - 0.06, def.width + 0.12, def.height + 0.12);
+        }
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+
+    // Draw screen-space Catch Counts + Bounced/Escaped deflection arrows!
+    ctx.save();
+    ctx.font = 'bold 9.5px "Cascadia Code", monospace';
+    for (const f of cm.fixtures) {
+      const caught = f.dustCount + f.microCount + f.smallCount;
+      const sx = toX(f.cx);
+      const sy = toY(f.cy);
+      if (f.broken) {
+        ctx.fillStyle = pal.bad;
+        ctx.fillText('✕ SHEARED', sx - 24, sy - 6);
+      } else if (caught > 0) {
+        const txt =
+          f.microCount + f.smallCount > 0
+            ? `${f.dustCount}gr · ${f.microCount + f.smallCount}pc`
+            : `${f.dustCount}gr`;
+        const tw = ctx.measureText(txt).width + 8;
+        ctx.fillStyle = 'rgba(7, 17, 28, 0.88)';
+        ctx.strokeStyle = pal.good;
+        ctx.lineWidth = 1;
+        ctx.fillRect(sx - tw * 0.5, sy - 11, tw, 14);
+        ctx.strokeRect(sx - tw * 0.5, sy - 11, tw, 14);
+        ctx.fillStyle = pal.good;
+        ctx.fillText(txt, sx - tw * 0.5 + 4, sy - 1);
+      }
+    }
+
+    // Bounce / Escape deflection vectors
+    for (const b of cm.bounces.slice(0, 18)) {
+      const bx = toX(b.lx);
+      const by = toY(b.ly);
+      const len = Math.max(0.1, Math.hypot(b.outVx, b.outVy));
+      const dx = (b.outVx / len) * 22;
+      const dy = -(b.outVy / len) * 22;
+
+      ctx.strokeStyle = pal.bad;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + dx, by + dy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Impact ring + arrowhead
+      ctx.fillStyle = pal.bad;
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      const ang = Math.atan2(dy, dx);
+      ctx.beginPath();
+      ctx.moveTo(bx + dx, by + dy);
+      ctx.lineTo(bx + dx - Math.cos(ang - 0.5) * 6, by + dy - Math.sin(ang - 0.5) * 6);
+      ctx.lineTo(bx + dx - Math.cos(ang + 0.5) * 6, by + dy - Math.sin(ang + 0.5) * 6);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
   }
 }

@@ -1,11 +1,14 @@
 import * as planck from 'planck';
 import { describe, expect, it, vi } from 'vitest';
 import { COLORBLIND_PALETTES, getAccessibility } from './accessibility';
+import { decodeBlueprintCode, encodeBlueprintCode } from './blueprintShare';
 import {
   CURATED_ARTIFACTS,
   getCatalogEntryByNumber,
   getCuratedArtifactById,
   MOON_DUST_EXHIBIT,
+  PAINT_FLECK_EXHIBIT,
+  TEACHING_RELICS,
 } from './catalog';
 import { getDebrisSvgMarkup } from './svgAssets';
 import { createInitialLaunchSites, getMoonWorldPos, SCALE_PRESETS } from './config';
@@ -16,6 +19,7 @@ import {
 } from './newspaper';
 import {
   computeCraftStats,
+  computeJointStressReport,
   computePartConnections,
   doesPartOverlapBlueprint,
   estimateFlightPlan,
@@ -24,9 +28,12 @@ import {
 import {
   abandonActiveContract,
   acceptContractOffer,
+  advanceContractLaunches,
+  CONTRACT_DEFAULT_LAUNCHES,
   CONTRACT_DURATION_MS,
   ensureContractOffers,
   getContractExpectedShellId,
+  MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
 } from './contracts';
 import {
@@ -1188,7 +1195,7 @@ describe('DebrisGame core physics & catalog', () => {
     }
   });
 
-  it('supports selectable contracts with 1-hour realtime expiration (zero penalty) and guarantees requested Museum artifacts spawn', () => {
+  it('supports selectable contracts that expire by launches flown (never wall-clock!) with zero penalty and guarantees requested Museum artifacts spawn', () => {
     const state = makeTestState('compact');
     const t0 = 1_700_000_000_000;
     ensureContractOffers(state, t0, true);
@@ -1196,13 +1203,13 @@ describe('DebrisGame core physics & catalog', () => {
     expect(state.contractOffers!.some((o) => o.source === 'museum')).toBe(true);
     expect(state.contractOffers!.some((o) => o.source === 'agency')).toBe(true);
 
-    // Accept a Museum offer -> starts 1-hour expiration timer & refills board
+    // Accept a Museum offer -> sets launch-based window (6 launches) & refills board
     const museumOffer = state.contractOffers!.find((o) => o.source === 'museum' && o.targetCatalogId)!;
     const targetCatId = museumOffer.targetCatalogId!;
     const expectedShell = getContractExpectedShellId(museumOffer);
     expect(acceptContractOffer(state, museumOffer.id, t0)).toBe(true);
     expect(state.contracts.length).toBe(1);
-    expect(state.contracts[0].expiresAtMs).toBe(t0 + CONTRACT_DURATION_MS);
+    expect(state.contracts[0].remainingLaunches).toBe(MUSEUM_CONTRACT_LAUNCHES);
     expect(state.contractOffers!.length).toBe(6);
 
     // Launching with this active Museum contract guarantees the requested artifact spawns in its orbital band!
@@ -1211,19 +1218,25 @@ describe('DebrisGame core physics & catalog', () => {
     const sim = new FlightSimulation(state);
     expect(sim.debris.some((d) => d.catalog?.catalogId === targetCatId && d.shellId === expectedShell)).toBe(true);
 
-    // Advancing wall-clock time past 1 hour expires the uncompleted contract quietly with ZERO cash/RP penalty!
+    // Closing the tab for hours / days NEVER expires contracts via wall-clock!
     const cashBefore = state.cash;
     const rpBefore = state.research;
-    const pruned = pruneExpiredContracts(state, t0 + CONTRACT_DURATION_MS + 1000);
-    expect(pruned).toBe(true);
+    pruneExpiredContracts(state, t0 + CONTRACT_DURATION_MS * 48);
+    expect(state.contracts.length).toBe(1);
+
+    // Advancing completed launches counts down cleanly and quietly expires at 0 with ZERO penalty!
+    for (let i = 0; i < MUSEUM_CONTRACT_LAUNCHES; i++) {
+      advanceContractLaunches(state, t0 + i * 1000);
+    }
     expect(state.contracts.length).toBe(0);
     expect(state.cash).toBe(cashBefore);
     expect(state.research).toBe(rpBefore);
 
-    // Accepting and manually dismissing also incurs zero penalty
-    const secondOffer = state.contractOffers![0];
-    expect(acceptContractOffer(state, secondOffer.id, t0 + CONTRACT_DURATION_MS + 2000)).toBe(true);
-    expect(abandonActiveContract(state, secondOffer.id)).toBe(true);
+    // Accepting an agency offer uses 5-launch window and dismissing incurs zero penalty
+    const agencyOffer = state.contractOffers!.find((o) => o.source === 'agency')!;
+    expect(acceptContractOffer(state, agencyOffer.id, t0 + 50000)).toBe(true);
+    expect(state.contracts[0].remainingLaunches).toBe(CONTRACT_DEFAULT_LAUNCHES);
+    expect(abandonActiveContract(state, agencyOffer.id)).toBe(true);
     expect(state.contracts.length).toBe(0);
     expect(state.cash).toBe(cashBefore);
   });
@@ -2001,5 +2014,205 @@ describe('DebrisGame core physics & catalog', () => {
     sim.severFixtureByUid('rm_cork', 'impact');
     // Under Reduced Motion, sudden Impact Slow-Mo camera lunge must NOT fire!
     expect(sim.impactFocus).toBeNull();
+  });
+
+  it('computes Bench Joint Stress scaling with thrust/width and relieved by truss bracing or gentler engines', () => {
+    const state = makeTestState('compact');
+    // Build an unbraced wide cantilevered scoop with a massive Titan Heavy Booster!
+    const wideHeavyBp = createStarterScoopBlueprint();
+    const eng = wideHeavyBp.parts.find((p) => p.defId === 'engine_starter')!;
+    eng.defId = 'engine_heavy';
+    wideHeavyBp.trusses = [];
+    wideHeavyBp.panels = [
+      { uid: 'wide_L', a: { x: -0.7, y: 1.5 }, b: { x: -4.9, y: 2.1 }, material: 'cork', thickness: 0.34 },
+      { uid: 'wide_R', a: { x: 0.7, y: 1.5 }, b: { x: 4.9, y: 2.1 }, material: 'cork', thickness: 0.34 },
+    ];
+
+    const unbracedStress = computeJointStressReport(wideHeavyBp, state.scaleConfig);
+    expect(unbracedStress.maxLoadRatio).toBeGreaterThan(0.95);
+    expect(unbracedStress.overloadedUids.length).toBeGreaterThan(0);
+
+    // Archetype 1: Add truss triangulation bracing -> dramatically cuts joint load!
+    const bracedBp = JSON.parse(JSON.stringify(wideHeavyBp));
+    bracedBp.trusses.push(
+      { uid: 'tr_L1', a: { x: -0.7, y: 0.2 }, b: { x: -3.8, y: 1.9 } },
+      { uid: 'tr_L2', a: { x: -0.7, y: 1.0 }, b: { x: -4.6, y: 2.0 } },
+      { uid: 'tr_R1', a: { x: 0.7, y: 0.2 }, b: { x: 3.8, y: 1.9 } },
+      { uid: 'tr_R2', a: { x: 0.7, y: 1.0 }, b: { x: 4.6, y: 2.0 } }
+    );
+    const bracedStress = computeJointStressReport(bracedBp, state.scaleConfig);
+    expect(bracedStress.maxLoadRatio).toBeLessThan(unbracedStress.maxLoadRatio * 0.5);
+
+    // Archetype 2: Swap heavy booster for gentler starter/ion engine -> significantly lowers launch G load!
+    const gentleBp = JSON.parse(JSON.stringify(wideHeavyBp));
+    gentleBp.parts.find((p: { defId: string }) => p.defId === 'engine_heavy')!.defId = 'engine_starter';
+    const gentleStress = computeJointStressReport(gentleBp, state.scaleConfig);
+    expect(gentleStress.launchG).toBeLessThan(unbracedStress.launchG);
+    expect(gentleStress.maxLoadRatio).toBeLessThan(unbracedStress.maxLoadRatio);
+  });
+
+  it('encodes and decodes compact shareable DG1 blueprint codes and validates R&D locks', () => {
+    const bp = createStarterScoopBlueprint();
+    bp.name = 'Cork-Scoop Deluxe';
+    const code = encodeBlueprintCode(bp);
+    expect(code.startsWith('DG1:')).toBe(true);
+
+    const decoded = decodeBlueprintCode(code, []);
+    expect(decoded.error).toBeUndefined();
+    expect(decoded.lockedParts).toEqual([]);
+    expect(decoded.blueprint?.name).toBe('Cork-Scoop Deluxe');
+    expect(decoded.blueprint?.parts.length).toBe(bp.parts.length);
+    expect(decoded.blueprint?.panels.length).toBe(bp.panels.length);
+
+    // Blueprint with an un-researched part reports lockedParts cleanly
+    const techBp = JSON.parse(JSON.stringify(bp));
+    techBp.parts.push({ uid: 'net_share', defId: 'net_launcher', x: 1.2, y: 1.2, rotation: 0, stage: 1 });
+    const techCode = encodeBlueprintCode(techBp);
+    const lockCheck = decodeBlueprintCode(techCode, []);
+    expect(lockCheck.lockedParts).toContain(PARTS.net_launcher.name);
+    const unlockedCheck = decodeBlueprintCode(techCode, ['tech_net']);
+    expect(unlockedCheck.lockedParts).toEqual([]);
+
+    // Malformed codes fail safely
+    expect(decodeBlueprintCode('INVALID:123').error).toBeDefined();
+  });
+
+  it('records Post-Flight Catch Map panel stats & bounced escapes and spawns Marked Vanguard Paint Fleck (EDU-0002)', () => {
+    expect(TEACHING_RELICS.length).toBe(4);
+    const state = makeTestState('compact');
+    state.tutorialStep = 'completed';
+    const bp = createStarterScoopBlueprint();
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    // Marked Paint Fleck (EDU-0002) spawns in VLEO when not yet exhibited!
+    expect(sim.debris.some((d) => d.catalog?.catalogId === PAINT_FLECK_EXHIBIT.catalogId)).toBe(true);
+
+    // Place craft in orbit and fire a metal-bouncing fragment straight into the metal fuel tank + embed Paint Fleck
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    const tankFixture = sim.fixtures.find((f) => f.meta.defId === 'tank_small')!;
+    const tankWorld = sim.craftBody.getWorldPoint(planck.Vec2(tankFixture.meta.cx, tankFixture.meta.cy));
+    sim.debris = [
+      {
+        id: 'bounce_test_1',
+        tier: 'small',
+        shellId: 'vleo',
+        x: sim.originX + tankWorld.x + 2.0,
+        y: sim.originY + tankWorld.y,
+        vx: vCirc - 10,
+        vy: 0,
+        angle: 0,
+        omega: 0,
+        mass: 2,
+        radius: 0.35,
+        material: 'bouncing bolt',
+        color: '#88c0f0',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      },
+    ];
+
+    for (let i = 0; i < 30; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        aimWorldX: cp.x,
+        aimWorldY: cp.y,
+      });
+    }
+
+    expect(sim.bounceEvents.length).toBeGreaterThanOrEqual(1);
+    sim.abortAndFinish();
+    expect(sim.summary?.catchMap).toBeDefined();
+    expect(sim.summary!.catchMap!.fixtures.length).toBe(sim.fixtures.length);
+    expect(sim.summary!.catchMap!.bounces.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('triggers Auto-Slow (0.5x) on ★ Relic approach, Auto-Deploy tactical assists, and Visual Audio Cues', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_dragsail');
+    state.accessibility = {
+      ...getAccessibility(state),
+      autoSlowOnRelic: true,
+      autoDeployTactical: true,
+      visualAudioCues: true,
+      physicsTolerance: 1.4,
+    };
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push({ uid: 'sail_auto', defId: 'dragsail_launcher', x: 0.9, y: 0.9, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    sim.timeWarp = 4;
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    // Place a curated historical relic within 45m -> triggers 0.5x Auto-Slow + visual audio cue!
+    const glove = getCuratedArtifactById('OBJ-01390')!;
+    sim.debris = [
+      {
+        id: 'relic_autoslow_1',
+        tier: 'catalog',
+        shellId: 'vleo',
+        x: cp.x + 36,
+        y: cp.y,
+        vx: vCirc,
+        vy: 0,
+        angle: 0,
+        omega: 0.2,
+        mass: glove.mass,
+        radius: glove.radius,
+        material: glove.material,
+        color: '#f5d073',
+        catalog: { ...glove },
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      },
+    ];
+
+    sim.step(0.05, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: cp.x,
+      aimWorldY: cp.y,
+    });
+
+    expect(sim.autoSlowRemainingSec).toBeGreaterThan(2.0);
+    expect(sim.audioCues.length).toBeGreaterThanOrEqual(1);
+
+    // Next step runs at gently capped 0.5x despite timeWarp === 4!
+    sim.step(0.05, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: cp.x,
+      aimWorldY: cp.y,
+    });
+    expect(sim.effectiveTimeScale).toBe(0.5);
   });
 });

@@ -243,6 +243,10 @@ export function renderScaleSettingsView(
   const acc = getAccessibility(state);
   state.accessibility = acc;
   const shakePct = Math.round(acc.screenShakeIntensity * 100);
+  const uiScalePct = Math.round(acc.uiScale * 100);
+  const tolPct = Math.round(acc.physicsTolerance * 100);
+  const tolLabel =
+    tolPct >= 125 ? `${tolPct}% (Relaxed)` : tolPct <= 80 ? `${tolPct}% (Hardcore)` : `${tolPct}% (Standard)`;
   const activePal = COLORBLIND_PALETTES[acc.colorblindMode];
 
   const cbModes: ColorblindMode[] = ['none', 'deuteranopia', 'protanopia', 'tritanopia', 'high_contrast'];
@@ -281,6 +285,30 @@ export function renderScaleSettingsView(
         </label>
 
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-autotactical" ${acc.autoDeployTactical ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Auto-Sail / Auto-Net Assist</strong><br/>
+            <span class="muted">Automatically deploys a <strong>[V] Drag-Sail</strong> or <strong>[N] Capture Net</strong> onto converging Conjunction derelicts or tumbling relics inside range (keeps manual [V]/[N] available too).</span>
+          </span>
+        </label>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-autoslow" ${acc.autoSlowOnRelic ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Auto-Slow on ★ Relic &amp; Conjunction Approach</strong><br/>
+            <span class="muted">Gently eases simulation speed to <strong>0.5×</strong> for 3 seconds (without sudden camera zoom) when a Museum Relic or Conjunction threat enters capture range so you never zip past at high warp.</span>
+          </span>
+        </label>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-slowmo-toggle" ${acc.slowMoToggleMode ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Toggle Slow-Mo Mode (One-Handed Friendly)</strong><br/>
+            <span class="muted">Tap <strong>[Shift]</strong> (or click the <strong>0.25×</strong> HUD button) to toggle Precision Slow-Mo on/off instead of holding Shift down while aiming.</span>
+          </span>
+        </label>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
           <input type="checkbox" id="cfg-simple-hud" ${acc.simpleHud ? 'checked' : ''} style="margin-top:2px;" />
           <span>
             <strong>Simple Flight HUD</strong><br/>
@@ -291,6 +319,15 @@ export function renderScaleSettingsView(
         <div class="divider"></div>
 
         <div class="field">
+          <div class="field-label">
+            <span>Hull &amp; Landing Forgiveness (Physics Tolerance)</span>
+            <span class="val-cyan" id="cfg-tol-label">${tolLabel}</span>
+          </div>
+          <input type="range" id="cfg-tol" min="50" max="150" step="10" value="${tolPct}" />
+          <div class="part-desc">Higher % increases safe touchdown speed tolerance and slows cork abrasion wear for a cozier cleanup experience; lower % tightens tolerances for hardcore runs.</div>
+        </div>
+
+        <div class="field" style="margin-top:6px;">
           <div class="field-label">
             <span>Camera Shake Intensity</span>
             <span class="val-cyan" id="cfg-shake-label">${acc.reducedMotion ? 'OFF (Reduced Motion)' : `${shakePct}%`}</span>
@@ -303,6 +340,32 @@ export function renderScaleSettingsView(
           <span>
             <strong>Reduced Motion</strong><br/>
             <span class="muted">Disables camera shake, sudden Impact Slow-Mo zoom lunges, expanding shockwave flashes, and pulsing UI animations.</span>
+          </span>
+        </label>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <div class="field-label">
+            <span>Text / UI Scale</span>
+            <span class="val-cyan" id="cfg-uiscale-label">${uiScalePct}%</span>
+          </div>
+          <input type="range" id="cfg-uiscale" min="90" max="125" step="5" value="${uiScalePct}" />
+        </div>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-readable-font" ${acc.readableFont ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>High-Legibility Sans Telemetry (Dyslexia-Friendly)</strong><br/>
+            <span class="muted">Replaces condensed monospace labels with clean, wider-spaced sans-serif text across telemetry, contracts, and Tech Tree cards.</span>
+          </span>
+        </label>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-visual-cues" ${acc.visualAudioCues ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Visual Audio Cues &amp; Alert Captions</strong><br/>
+            <span class="muted">Shows crisp on-screen sound caption pills (Conjunction Alarm, Relic Ping, Low Fuel Chime, Thermal Warning, Mag-Lock Latch) for muted or deaf/hard-of-hearing play.</span>
           </span>
         </label>
 
@@ -422,19 +485,32 @@ export function renderScaleSettingsView(
       const preset = btn.getAttribute('data-assist-preset');
       if (preset === 'relaxed') {
         acc.autoGrabEnabled = true;
+        acc.autoDeployTactical = true;
+        acc.autoSlowOnRelic = true;
+        acc.slowMoToggleMode = true;
         acc.simpleHud = true;
         acc.screenShakeIntensity = 0.35;
         acc.reducedMotion = false;
+        acc.physicsTolerance = 1.35;
+        acc.visualAudioCues = true;
       } else if (preset === 'standard') {
         acc.autoGrabEnabled = true;
+        acc.autoDeployTactical = false;
+        acc.autoSlowOnRelic = true;
+        acc.slowMoToggleMode = false;
         acc.simpleHud = false;
         acc.screenShakeIntensity = 1.0;
         acc.reducedMotion = false;
+        acc.physicsTolerance = 1.0;
       } else if (preset === 'manual') {
         acc.autoGrabEnabled = false;
+        acc.autoDeployTactical = false;
+        acc.autoSlowOnRelic = false;
+        acc.slowMoToggleMode = false;
         acc.simpleHud = false;
         acc.screenShakeIntensity = 1.0;
         acc.reducedMotion = false;
+        acc.physicsTolerance = 1.0;
       }
       state.accessibility = { ...acc };
       applyAccessibilityDocumentAttrs(state.accessibility);
@@ -448,12 +524,41 @@ export function renderScaleSettingsView(
     onUpdate();
   });
 
+  root.querySelector('#cfg-autotactical')?.addEventListener('change', (e) => {
+    acc.autoDeployTactical = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-autoslow')?.addEventListener('change', (e) => {
+    acc.autoSlowOnRelic = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-slowmo-toggle')?.addEventListener('change', (e) => {
+    acc.slowMoToggleMode = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
   root.querySelector('#cfg-simple-hud')?.addEventListener('change', (e) => {
     acc.simpleHud = (e.target as HTMLInputElement).checked;
     state.accessibility = { ...acc };
     applyAccessibilityDocumentAttrs(state.accessibility);
     onUpdate();
   });
+
+  root.querySelector('#cfg-tol')?.addEventListener('input', (e) => {
+    const pct = Number((e.target as HTMLInputElement).value);
+    acc.physicsTolerance = pct / 100;
+    state.accessibility = { ...acc };
+    const lbl = root.querySelector('#cfg-tol-label');
+    if (lbl) {
+      lbl.textContent = pct >= 125 ? `${pct}% (Relaxed)` : pct <= 80 ? `${pct}% (Hardcore)` : `${pct}% (Standard)`;
+    }
+  });
+  root.querySelector('#cfg-tol')?.addEventListener('change', () => onUpdate());
 
   root.querySelector('#cfg-shake')?.addEventListener('input', (e) => {
     const v = Number((e.target as HTMLInputElement).value) / 100;
@@ -468,6 +573,29 @@ export function renderScaleSettingsView(
     acc.reducedMotion = (e.target as HTMLInputElement).checked;
     state.accessibility = { ...acc };
     applyAccessibilityDocumentAttrs(state.accessibility);
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-uiscale')?.addEventListener('input', (e) => {
+    const pct = Number((e.target as HTMLInputElement).value);
+    acc.uiScale = pct / 100;
+    state.accessibility = { ...acc };
+    applyAccessibilityDocumentAttrs(state.accessibility);
+    const lbl = root.querySelector('#cfg-uiscale-label');
+    if (lbl) lbl.textContent = `${pct}%`;
+  });
+  root.querySelector('#cfg-uiscale')?.addEventListener('change', () => onUpdate());
+
+  root.querySelector('#cfg-readable-font')?.addEventListener('change', (e) => {
+    acc.readableFont = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    applyAccessibilityDocumentAttrs(state.accessibility);
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-visual-cues')?.addEventListener('change', (e) => {
+    acc.visualAudioCues = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
     onUpdate();
   });
 

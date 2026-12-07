@@ -528,6 +528,189 @@ export function isDuplicateSpan(
   return false;
 }
 
+export interface JointStressEntry {
+  id: string;
+  uid: string; // outer/supported fixture UID that would shear first under overload
+  x: number;
+  y: number;
+  loadRatio: number; // 0..1.5+ (<0.55 safe, 0.55..0.95 strained, >0.95 critical!)
+  severity: 'safe' | 'strained' | 'critical';
+  kind: 'seam' | 'panel_root';
+  braceCount: number;
+}
+
+export interface CraftStressReport {
+  joints: JointStressEntry[];
+  maxLoadRatio: number;
+  overloadedUids: string[];
+  launchG: number;
+  archetypeLabel: string;
+}
+
+/**
+ * Evaluates launch structural stress across every part seam and cantilevered wing panel!
+ * Bending load scales directly with launch acceleration (thrust-to-weight) and outboard lever arm,
+ * while structural trusses dramatically relieve bending moments — giving players clear feedback
+ * before the pad and rewarding two distinct archetypes:
+ *   - Gentle-engine wide-wing sweepers
+ *   - High-TWR compact/truss-braced interceptors
+ */
+export function computeJointStressReport(
+  bp: CraftBlueprint,
+  scaleCfg: ScaleConfig,
+  unlockedTechIds?: string[]
+): CraftStressReport {
+  const stats = computeCraftStats(bp, scaleCfg, unlockedTechIds);
+  const launchG = Math.max(1.0, stats.hasEngine ? stats.twr : 1.0);
+  const joints: JointStressEntry[] = [];
+  const overloadedSet = new Set<string>();
+
+  const countNearbyTrusses = (jx: number, jy: number, outerX: number, outerY: number): number => {
+    let count = 0;
+    for (const tr of bp.trusses) {
+      const midX = (tr.a.x + tr.b.x) * 0.5;
+      const midY = (tr.a.y + tr.b.y) * 0.5;
+      const nearJoint = Math.hypot(midX - jx, midY - jy) < 2.2;
+      const spansOutboard =
+        Math.hypot(tr.a.x - outerX, tr.a.y - outerY) < 1.8 ||
+        Math.hypot(tr.b.x - outerX, tr.b.y - outerY) < 1.8;
+      if (nearJoint || spansOutboard) count += 1;
+    }
+    return count;
+  };
+
+  // 1. Evaluate part-to-part connection seams
+  const seams = computePartConnections(bp.parts);
+  const partMap = new Map(bp.parts.map((p) => [p.uid, p]));
+
+  for (const seam of seams) {
+    const pA = partMap.get(seam.uidA);
+    const pB = partMap.get(seam.uidB);
+    if (!pA || !pB) continue;
+    const dA = PARTS[pA.defId];
+    const dB = PARTS[pB.defId];
+    if (!dA || !dB) continue;
+
+    // Identify whichever side sits further outboard laterally from rocket centerline
+    const outerPart = Math.abs(pA.x) >= Math.abs(pB.x) ? pA : pB;
+    const outerDef = PARTS[outerPart.defId]!;
+    const sideSign = Math.sign(outerPart.x);
+    const seamAbsX = Math.abs(seam.x);
+
+    // Accumulate mass cantilevered outboard of this seam on the same flank
+    let outboardMass = 0;
+    let momentSum = 0;
+    if (seamAbsX >= 0.42) {
+      for (const op of bp.parts) {
+        if (Math.sign(op.x) !== sideSign) continue;
+        if (Math.abs(op.x) + 0.05 < seamAbsX) continue;
+        const od = PARTS[op.defId];
+        if (!od) continue;
+        const m = od.mass + (od.fuelCapacity ?? 0);
+        const arm = Math.max(0.35, Math.abs(op.x) - seamAbsX + 0.45);
+        outboardMass += m;
+        momentSum += m * arm;
+      }
+      for (const pan of bp.panels) {
+        const px = (pan.a.x + pan.b.x) * 0.5;
+        if (Math.sign(px) !== sideSign || Math.abs(px) < seamAbsX) continue;
+        const { mass } = getPanelMassAndCost(pan.a, pan.b, pan.material, pan.thickness);
+        const arm = Math.max(0.45, Math.abs(px) - seamAbsX + 0.6);
+        outboardMass += mass;
+        momentSum += mass * arm;
+      }
+    } else {
+      // Inline vertical stack joint (compression load under launch thrust — very strong!)
+      const m = outerDef.mass + (outerDef.fuelCapacity ?? 0);
+      outboardMass = m * 0.35;
+      momentSum = outboardMass * 0.42;
+    }
+
+    const braceCount = countNearbyTrusses(seam.x, seam.y, outerPart.x, outerPart.y);
+    const braceRelief = 1 / (1 + braceCount * 0.9);
+    const minHp = Math.min(dA.hp, dB.hp);
+    const jointCapacity = Math.max(240, minHp * 2.55 * (seam.kind === 'fuel_collar' ? 1.45 : 1.0));
+    const loadRatio = Number(((momentSum * launchG * braceRelief) / jointCapacity).toFixed(2));
+    const severity: JointStressEntry['severity'] =
+      loadRatio > 0.95 ? 'critical' : loadRatio >= 0.55 ? 'strained' : 'safe';
+
+    if (loadRatio > 0.95) overloadedSet.add(outerPart.uid);
+    joints.push({
+      id: `seam_${seam.uidA}_${seam.uidB}`,
+      uid: outerPart.uid,
+      x: seam.x,
+      y: seam.y,
+      loadRatio,
+      severity,
+      kind: 'seam',
+      braceCount,
+    });
+  }
+
+  // 2. Evaluate cantilevered freeform scoop panels
+  for (const pan of bp.panels) {
+    const aDist = Math.abs(pan.a.x);
+    const bDist = Math.abs(pan.b.x);
+    const rootPt = aDist <= bDist ? pan.a : pan.b;
+    const tipPt = aDist <= bDist ? pan.b : pan.a;
+    const span = Math.hypot(pan.b.x - pan.a.x, pan.b.y - pan.a.y);
+    const { mass } = getPanelMassAndCost(pan.a, pan.b, pan.material, pan.thickness);
+    const mat = PANEL_MATERIALS[pan.material];
+    const lever = Math.max(0.4, Math.abs(tipPt.x) - Math.abs(rootPt.x) * 0.35 + span * 0.55);
+    const braceCount = countNearbyTrusses(rootPt.x, rootPt.y, tipPt.x, tipPt.y);
+    const braceRelief = 1 / (1 + braceCount * 0.95);
+    // Wide unbraced panels under high-TWR boosters bend hard at the root!
+    const panelCapacity = Math.max(90, mat.hpPerThickness * pan.thickness * 1.15);
+    const loadRatio = Number(
+      (((mass * lever * (1 + span * 0.38) * launchG * 1.45) * braceRelief) / panelCapacity).toFixed(2)
+    );
+    const severity: JointStressEntry['severity'] =
+      loadRatio > 0.95 ? 'critical' : loadRatio >= 0.55 ? 'strained' : 'safe';
+
+    if (loadRatio > 0.95) overloadedSet.add(pan.uid);
+    joints.push({
+      id: `panel_${pan.uid}`,
+      uid: pan.uid,
+      x: rootPt.x,
+      y: rootPt.y,
+      loadRatio,
+      severity,
+      kind: 'panel_root',
+      braceCount,
+    });
+  }
+
+  const maxLoadRatio = joints.reduce((m, j) => Math.max(m, j.loadRatio), 0);
+
+  // Estimate overall craft width to suggest natural build archetype
+  let maxSpanX = 0;
+  for (const p of bp.parts) {
+    const d = PARTS[p.defId];
+    if (d) maxSpanX = Math.max(maxSpanX, Math.abs(p.x) + d.width * 0.5);
+  }
+  for (const pan of bp.panels) {
+    maxSpanX = Math.max(maxSpanX, Math.abs(pan.a.x), Math.abs(pan.b.x));
+  }
+  const archetypeLabel =
+    maxLoadRatio > 0.95
+      ? 'Over-Stressed Frame (Add Trusses or Gentler Engine)'
+      : maxSpanX >= 3.2 && launchG <= 2.3
+        ? 'Gentle Wide-Wing Sweeper'
+        : maxSpanX >= 3.2
+          ? 'Braced Heavy Sweeper'
+          : launchG >= 2.5
+            ? 'High-TWR Orbital Interceptor'
+            : 'Balanced Utility Rig';
+
+  return {
+    joints,
+    maxLoadRatio,
+    overloadedUids: [...overloadedSet],
+    launchG,
+    archetypeLabel,
+  };
+}
+
 export function computeCraftStats(
   bp: CraftBlueprint,
   scaleCfg: ScaleConfig,

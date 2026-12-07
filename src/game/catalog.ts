@@ -514,8 +514,119 @@ export const MOON_DUST_EXHIBIT: CatalogEntry = {
   researchValue: 65,
 };
 
+/**
+ * Early Teaching Relics: each teaches one core verb of orbital cleanup naturally in VLEO!
+ * 1. First Orbital Dust Jar (unfailable first exhibit; sets up the Moon Dust jar callback!)
+ * 2. Marked Vanguard Paint Fleck (embedded in cork via a gentle course nudge)
+ * 3. Battle-Worn Cork Pad (brought home visibly abraded — teaches wear & refurbishment)
+ * 4. Self-Salvaged Wreck Fragment (your own PLY-#### wreck displayed beside its Gazette headline!)
+ */
+export const FIRST_DUST_JAR_EXHIBIT: CatalogEntry = {
+  catalogId: 'EDU-0001',
+  name: 'First Orbital Dust Jar',
+  category: 'First Field Specimen',
+  year: 2026,
+  origin: 'comical',
+  preferredShellId: 'vleo',
+  agencyOrNation: 'Cleanup Crew — Launch #1',
+  realOrbitNote: 'VLEO Micro-Dust Sweep · Unfailable First Exhibit',
+  story:
+    'A modest mason jar of gleaming sub-millimeter VLEO grime scraped off your first cork bumper. Verb taught: Sweep & Return.',
+  educationalFact:
+    'More than 100 million untrackable flecks smaller than 1 mm orbit Earth at ~7.8 km/s. Even tiny paint and slag grains pit spacecraft windows and solar arrays—low-density foam and cork traps are real concepts for sweeping micro-particulates.',
+  comedicNote:
+    'Label reads "Genuine Orbital Dust (plus ~12% cork shavings)." The curator swears it looks dignified under Track Light #2.',
+  mass: 2,
+  radius: 0.45,
+  material: 'composite',
+  shape: 'jar',
+  bountyValue: 60,
+  salvageValue: 120,
+  researchValue: 10,
+};
+
+export const PAINT_FLECK_EXHIBIT: CatalogEntry = {
+  catalogId: 'EDU-0002',
+  name: 'Marked Vanguard Paint Fleck',
+  category: 'Course-Nudge Specimen',
+  year: 1983,
+  origin: 'historical',
+  preferredShellId: 'vleo',
+  agencyOrNation: 'NASA · STS-7 Window Study',
+  realOrbitNote: 'VLEO Marked Spot · Embedded directly in cork via gentle course nudge',
+  story:
+    'A famous 0.2 mm flake of white thermal paint floating slightly off-corridor—nudge your craft with [W/A/D] to catch it cleanly in your cork pad!',
+  educationalFact:
+    'In 1983, a single 0.2 mm speck of white paint struck Space Shuttle Challenger’s windshield at orbital speed, carving a 4 mm crater that forced a full window replacement after landing.',
+  comedicNote:
+    'Displayed behind magnifying glass #4 with a tiny arrow pointing to the dot and another arrow confirming "Yes, that dot."',
+  mass: 1.5,
+  radius: 0.42,
+  material: 'aluminum',
+  shape: 'panel',
+  bountyValue: 110,
+  salvageValue: 260,
+  researchValue: 18,
+};
+
+export const WORN_CORK_EXHIBIT: CatalogEntry = {
+  catalogId: 'EDU-0003',
+  name: 'Battle-Worn Cork Pad',
+  category: 'Materials Wear Study',
+  year: 2026,
+  origin: 'comical',
+  preferredShellId: 'vleo',
+  agencyOrNation: 'Your Refurbishment Hangar',
+  realOrbitNote: 'VLEO Particulate Abrasion · Brought home visibly sandblasted',
+  story:
+    'An honest slice of aerospace cork sandblasted below half integrity by orbital micro-dust and still hauled home in one piece. Verb taught: Wear & Refurbishment.',
+  educationalFact:
+    'Real whipple bumpers and sacrificial heat shields are designed to erode gradually so the main pressure hull survives. Tracking wear lets engineers size replacements and know when to upgrade materials.',
+  comedicNote:
+    'The cork supplier enclosed a sympathy card alongside a glossy brochure for their "Reinforced Cork" upgrade.',
+  mass: 10,
+  radius: 0.65,
+  material: 'composite',
+  shape: 'wreck',
+  bountyValue: 90,
+  salvageValue: 190,
+  researchValue: 14,
+};
+
+export const OWN_WRECK_EXHIBIT: CatalogEntry = {
+  catalogId: 'EDU-0004',
+  name: 'Self-Salvaged Wreck Fragment',
+  category: 'Lessons Learned Wing',
+  year: 2026,
+  origin: 'comical',
+  preferredShellId: 'vleo',
+  agencyOrNation: 'Your Own Earlier Mission',
+  realOrbitNote: 'Recovered PLY-#### Hull Segment · Displayed beside its Gazette Front Page',
+  story:
+    'A bent piece of your very own prior launch, tracked down in orbit and brought home for humble reflection. Verb taught: Clean Up Your Own Mess.',
+  educationalFact:
+    'Real Active Debris Removal (ADR) concepts emphasize strict end-of-life passivation and self-disposal—because a broken cleanup craft quickly becomes the exact hazard it was meant to remove.',
+  comedicNote:
+    'Mounted beneath a framed clipping of the exact Orbital Gazette headline that reported the incident.',
+  mass: 28,
+  radius: 0.85,
+  material: 'aluminum',
+  shape: 'wreck',
+  bountyValue: 180,
+  salvageValue: 340,
+  researchValue: 24,
+};
+
+export const TEACHING_RELICS: CatalogEntry[] = [
+  FIRST_DUST_JAR_EXHIBIT,
+  PAINT_FLECK_EXHIBIT,
+  WORN_CORK_EXHIBIT,
+  OWN_WRECK_EXHIBIT,
+];
+
 const CURATED_BY_ID = new Map<string, CatalogEntry>([
   ...CURATED_ARTIFACTS.map((item): [string, CatalogEntry] => [item.catalogId, item]),
+  ...TEACHING_RELICS.map((item): [string, CatalogEntry] => [item.catalogId, item]),
   [MOON_DUST_EXHIBIT.catalogId, MOON_DUST_EXHIBIT],
 ]);
 

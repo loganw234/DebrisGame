@@ -5,11 +5,19 @@ import {
   getAccessibility,
 } from './game/accessibility';
 import { sfx } from './game/audio';
-import { MOON_DUST_EXHIBIT } from './game/catalog';
+import {
+  FIRST_DUST_JAR_EXHIBIT,
+  MOON_DUST_EXHIBIT,
+  OWN_WRECK_EXHIBIT,
+  PAINT_FLECK_EXHIBIT,
+  WORN_CORK_EXHIBIT,
+} from './game/catalog';
 import { createInitialLaunchSites, SCALE_PRESETS } from './game/config';
 import {
-  CONTRACT_DURATION_MS,
+  advanceContractLaunches,
+  CONTRACT_DEFAULT_LAUNCHES,
   ensureContractOffers,
+  MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
 } from './game/contracts';
 import { computeCraftStats } from './game/craftPhysics';
@@ -48,7 +56,6 @@ const SAVE_KEY = IS_FRESH_CAPTURE ? 'debris_game_v01_fresh_capture' : 'debris_ga
 type Screen = 'builder' | 'flightplan' | 'flight' | 'tech' | 'contracts' | 'museum' | 'settings';
 
 function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
-  const exp = nowMs + CONTRACT_DURATION_MS;
   return [
     {
       id: 'c_micro_1',
@@ -62,8 +69,8 @@ function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
       rewardResearch: 15,
       completed: false,
       source: 'agency',
+      remainingLaunches: CONTRACT_DEFAULT_LAUNCHES,
       acceptedAtMs: nowMs,
-      expiresAtMs: exp,
     },
     {
       id: 'c_eject_1',
@@ -77,25 +84,25 @@ function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
       rewardResearch: 18,
       completed: false,
       source: 'agency',
+      remainingLaunches: CONTRACT_DEFAULT_LAUNCHES,
       acceptedAtMs: nowMs,
-      expiresAtMs: exp,
     },
     {
       id: 'c_museum_opening',
-      title: "Museum Request: Ed White's Thermal EVA Glove",
+      title: 'Museum Request: Marked Vanguard Paint Fleck',
       description:
-        'Locate OBJ-01390 in VLEO and bring it home safely affixed to a Mag-Lock Salvage Clamp for the Historical Wing.',
+        'Nudge your course slightly off-center in VLEO to embed the marked Paint Fleck (EDU-0002) right into your cork pad and bring it home safely — no extra tech required!',
       kind: 'museum_maglock',
       targetCount: 1,
       progress: 0,
       targetShellId: 'vleo',
-      targetCatalogId: 'OBJ-01390',
-      rewardCash: 620,
-      rewardResearch: 32,
+      targetCatalogId: 'EDU-0002',
+      rewardCash: 480,
+      rewardResearch: 24,
       completed: false,
       source: 'museum',
+      remainingLaunches: MUSEUM_CONTRACT_LAUNCHES,
       acceptedAtMs: nowMs,
-      expiresAtMs: exp,
     },
   ];
 }
@@ -740,7 +747,11 @@ class DebrisGameApp {
       } else if (c.kind === 'return_catalog') {
         c.progress += s.catalogReturned.length + s.catalogDeorbited.length + s.catalogExited.length;
       } else if (c.kind === 'museum_maglock' && s.outcome === 'landed') {
-        if (c.targetCatalogId) {
+        if (c.targetCatalogId === 'EDU-0002') {
+          if (s.paintFleckEmbedded || s.catalogMuseumReturned.some((cat) => cat.catalogId === 'EDU-0002')) {
+            c.progress += 1;
+          }
+        } else if (c.targetCatalogId) {
           const hit = s.catalogMuseumReturned.some((cat) => cat.catalogId === c.targetCatalogId);
           if (hit) c.progress += 1;
         } else {
@@ -781,12 +792,16 @@ class DebrisGameApp {
       )
     );
 
+    // Advance launch-based contract countdowns (zero wall-clock expiry, zero penalty on rotation!)
+    advanceContractLaunches(this.state);
+
     // Log & upgrade catalog recoveries (Mag-Lock returns enter the Museum; re-entry / orbital exit log Discoveries!)
     const upsertRecord = (
       c: MissionSummary['catalogReturned'][number],
       method: 'museum' | 'returned' | 'deorbited' | 'exited',
       rewardCash: number,
-      rewardResearch: number
+      rewardResearch: number,
+      gazetteHeadline?: string
     ) => {
       const existing = this.state.recoveredCatalog.find((r) => r.catalogId === c.catalogId);
       if (existing) {
@@ -804,6 +819,7 @@ class DebrisGameApp {
           existing.realOrbitNote = c.realOrbitNote;
           existing.educationalFact = c.educationalFact;
           existing.comedicNote = c.comedicNote;
+          if (gazetteHeadline) existing.gazetteHeadline = gazetteHeadline;
         }
         return;
       }
@@ -819,6 +835,7 @@ class DebrisGameApp {
         realOrbitNote: c.realOrbitNote,
         educationalFact: c.educationalFact,
         comedicNote: c.comedicNote,
+        gazetteHeadline,
         method,
         rewardCash,
         rewardResearch,
@@ -871,6 +888,57 @@ class DebrisGameApp {
     for (const [bandId, gain] of Object.entries(s.ringCleanupGained ?? {})) {
       if (gain > 0) {
         this.state.ringCleanup[bandId] = Math.min(100, (this.state.ringCleanup[bandId] ?? 0) + gain);
+      }
+    }
+
+    // Early Teaching Relics: each teaches one core verb naturally!
+    if (s.outcome === 'landed') {
+      if (s.dustCaptured >= 1) {
+        upsertRecord(
+          FIRST_DUST_JAR_EXHIBIT,
+          'museum',
+          FIRST_DUST_JAR_EXHIBIT.salvageValue,
+          FIRST_DUST_JAR_EXHIBIT.researchValue
+        );
+      }
+      if (s.paintFleckEmbedded) {
+        upsertRecord(
+          PAINT_FLECK_EXHIBIT,
+          'museum',
+          PAINT_FLECK_EXHIBIT.salvageValue,
+          PAINT_FLECK_EXHIBIT.researchValue
+        );
+      }
+      if (s.wornCorkReturned || s.corkWornAway) {
+        upsertRecord(
+          WORN_CORK_EXHIBIT,
+          'museum',
+          WORN_CORK_EXHIBIT.salvageValue,
+          WORN_CORK_EXHIBIT.researchValue
+        );
+      }
+      if (
+        s.ownWreckReturned ||
+        s.catalogReturned.some((c) => c.isPlayerDebris) ||
+        s.catalogMuseumReturned.some((c) => c.isPlayerDebris)
+      ) {
+        // Attach the actual Orbital Gazette headline from when a prior craft broke up / stranded!
+        const wreckPaper = (this.state.newspapers ?? [])
+          .slice()
+          .reverse()
+          .find(
+            (n) =>
+              n.headline.includes('NEW SOURCE OF DEBRIS') ||
+              n.headline.includes('EXPANDS COLLECTION') ||
+              n.tag === 'mission'
+          );
+        upsertRecord(
+          OWN_WRECK_EXHIBIT,
+          'museum',
+          OWN_WRECK_EXHIBIT.salvageValue,
+          OWN_WRECK_EXHIBIT.researchValue,
+          wreckPaper?.headline ?? 'CLEANUP CREW LOCATES NEW SOURCE OF DEBRIS'
+        );
       }
     }
 

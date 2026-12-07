@@ -1,8 +1,12 @@
+import { getAccessibility, getColorblindPalette } from '../game/accessibility';
 import { sfx } from '../game/audio';
+import { decodeBlueprintCode, encodeBlueprintCode } from '../game/blueprintShare';
 import { PANEL_MATERIALS } from '../game/config';
 import {
   computeCraftStats,
+  computeJointStressReport,
   computePartConnections,
+  CraftStressReport,
   doesPartOverlapBlueprint,
   getAttachedSubtreeUids,
   getBlueprintAnchors,
@@ -86,6 +90,16 @@ export class BuilderView {
   private dragStartAnchor: AnchorRef | null = null;
   private movingSubtree: MovingSubtree | null = null;
   private mirrorSymmetry = false;
+  private showStressOverlay = true;
+  private shakeTest: {
+    elapsed: number;
+    duration: number;
+    report: CraftStressReport;
+    snappedPlayed: boolean;
+  } | null = null;
+  private lastShakeResult: { passed: boolean; text: string } | null = null;
+  private shareFeedback: { tone: 'good' | 'warn' | 'bad'; text: string } | null = null;
+  private lastDrawTs = performance.now();
   private hoverWorld: { x: number; y: number } | null = null;
   private rafId = 0;
   private pxPerMeter = 46;
@@ -304,6 +318,8 @@ export class BuilderView {
       <button class="btn ${this.tool.kind === 'delete' ? 'danger' : ''}" data-act="mode-delete">${UI_ICONS.trash}<span>Delete</span></button>
       <button class="btn" data-act="rotate">${UI_ICONS.rotate}<span>Rotate [R]</span></button>
       <button class="btn ${this.mirrorSymmetry ? 'primary' : ''}" data-act="symmetry">${UI_ICONS.symmetry}<span>Mirror [X]: ${this.mirrorSymmetry ? 'ON' : 'OFF'}</span></button>
+      <button class="btn ${this.showStressOverlay ? 'primary' : ''}" data-act="stress" title="Color joints by predicted launch bending load"><span>Stress: ${this.showStressOverlay ? 'ON' : 'OFF'}</span></button>
+      <button class="btn amber" data-act="shake-test" title="Run a free 2-second launch thrust & vibration test on the bench!"><span>⚡ ${this.shakeTest ? 'Testing…' : 'Shake Test'}</span></button>
     `;
     tb.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -311,6 +327,15 @@ export class BuilderView {
         if (act === 'symmetry') {
           this.mirrorSymmetry = !this.mirrorSymmetry;
           this.renderToolbar();
+          return;
+        }
+        if (act === 'stress') {
+          this.showStressOverlay = !this.showStressOverlay;
+          this.renderToolbar();
+          return;
+        }
+        if (act === 'shake-test') {
+          this.startShakeTest();
           return;
         }
         if (this.movingSubtree) this.cancelMovingSubtree();
@@ -334,6 +359,21 @@ export class BuilderView {
         this.renderToolbar();
       });
     });
+  }
+
+  private startShakeTest(): void {
+    const bp = this.state.currentBlueprint;
+    if (bp.parts.length === 0) return;
+    const report = computeJointStressReport(bp, this.state.scaleConfig, this.state.unlockedTechIds);
+    this.shakeTest = {
+      elapsed: 0,
+      duration: 2.2,
+      report,
+      snappedPlayed: false,
+    };
+    this.lastShakeResult = null;
+    sfx.playMetalClank(false);
+    this.renderToolbar();
   }
 
   private renderLeftSidebar(): void {
@@ -694,9 +734,24 @@ export class BuilderView {
       return;
     }
 
-    const warningsHtml = stats.warnings.length
-      ? stats.warnings.map((w) => `<div class="feed-toast warn" style="width:100%">⚠ ${w}</div>`).join('')
-      : `<div class="feed-toast good" style="width:100%">✓ Flight-ready geometry &amp; thrust</div>`;
+    const stress = computeJointStressReport(bp, this.state.scaleConfig, this.state.unlockedTechIds);
+    const stressWarnings = [...stats.warnings];
+    if (stress.maxLoadRatio > 0.95) {
+      stressWarnings.push(
+        `Peak launch joint stress ${Math.round(stress.maxLoadRatio * 100)}% @ ${stress.launchG.toFixed(1)}G — brace wide wings with trusses or use a gentler engine!`
+      );
+    }
+
+    const warningsHtml = stressWarnings.length
+      ? stressWarnings.map((w) => `<div class="feed-toast warn" style="width:100%">⚠ ${w}</div>`).join('')
+      : `<div class="feed-toast good" style="width:100%">✓ Flight-ready geometry, thrust &amp; joint stress</div>`;
+
+    const shakeBannerHtml = this.lastShakeResult
+      ? `<div class="feed-toast ${this.lastShakeResult.passed ? 'good' : 'bad'}" style="width:100%;">${this.lastShakeResult.text}</div>`
+      : '';
+    const shareBannerHtml = this.shareFeedback
+      ? `<div class="feed-toast ${this.shareFeedback.tone}" style="width:100%;">${this.shareFeedback.text}</div>`
+      : '';
 
     const stagingListHtml = bp.advancedStaging
       ? `
@@ -746,14 +801,19 @@ export class BuilderView {
       <div class="panel-section">
         <div class="section-title">Craft Identity &amp; Hangar</div>
         <input id="bp-name-input" type="text" value="${bp.name}" style="background:var(--bg);color:var(--text);border:1px solid var(--border-bright);border-radius:4px;padding:6px 8px;font-family:var(--font-mono);font-size:12px;" />
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
           ${bp.isBootstrap ? '<span class="badge amber">Free Bootstrap ($0)</span>' : '<span class="badge cyan">Custom Design</span>'}
           <div style="display:flex;gap:4px;">
             <button class="btn primary" id="btn-save-bp" style="padding:3px 7px;font-size:10px;">Save</button>
             <button class="btn" id="btn-save-new-bp" style="padding:3px 7px;font-size:10px;" title="Save a separate copy in Hangar">Save Copy</button>
           </div>
         </div>
-        <div style="display:flex;flex-direction:column;gap:4px;max-height:132px;overflow-y:auto;margin-top:2px;">
+        <div class="btn-row" style="margin-top:2px;">
+          <button class="btn" id="btn-copy-bp-code" style="padding:3px 7px;font-size:10px;flex:1;" title="Copy a compact DG1:... blueprint share code to clipboard">📋 Copy Code</button>
+          <button class="btn" id="btn-import-bp-code" style="padding:3px 7px;font-size:10px;flex:1;" title="Paste a DG1:... blueprint code from another player">📥 Import Code</button>
+        </div>
+        ${shareBannerHtml}
+        <div style="display:flex;flex-direction:column;gap:4px;max-height:122px;overflow-y:auto;margin-top:2px;">
           ${hangarHtml}
         </div>
       </div>
@@ -767,6 +827,14 @@ export class BuilderView {
         <div class="field">
           <div class="field-label"><span>Orbital Reach (Δv Budget)</span><span class="val-cyan">${Math.round(stats.deltaV)} m/s</span></div>
           <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, Math.round((stats.deltaV / 650) * 100))}%;"></div></div>
+        </div>
+        <div class="field">
+          <div class="field-label">
+            <span>Peak Launch Joint Load (${stress.launchG.toFixed(1)}G)</span>
+            <span class="${stress.maxLoadRatio > 0.95 ? 'val-red' : stress.maxLoadRatio >= 0.55 ? 'val-amber' : 'val-green'}">${Math.round(stress.maxLoadRatio * 100)}%</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill ${stress.maxLoadRatio > 0.95 ? 'red' : stress.maxLoadRatio >= 0.55 ? 'amber' : 'green'}" style="width:${Math.min(100, Math.round(stress.maxLoadRatio * 100))}%;"></div></div>
+          <div class="mono muted" style="font-size:9.5px;margin-top:2px;">Archetype: ${stress.archetypeLabel}</div>
         </div>
         <div class="kv-grid">
           <span class="k">Build Cost</span>
@@ -794,7 +862,8 @@ export class BuilderView {
       </div>
 
       <div class="panel-section">
-        <div class="section-title">Preflight Checks</div>
+        <div class="section-title">Preflight &amp; Shake Checks</div>
+        ${shakeBannerHtml}
         ${warningsHtml}
       </div>
 
@@ -829,6 +898,48 @@ export class BuilderView {
 
     el.querySelector('#btn-save-bp')?.addEventListener('click', () => saveCurrentBp(false));
     el.querySelector('#btn-save-new-bp')?.addEventListener('click', () => saveCurrentBp(true));
+
+    el.querySelector('#btn-copy-bp-code')?.addEventListener('click', async () => {
+      const code = encodeBlueprintCode(this.state.currentBlueprint);
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(code);
+          this.shareFeedback = { tone: 'good', text: `✓ Copied blueprint code (${code.length} chars) to clipboard!` };
+        } else {
+          window.prompt('Copy your DebrisGame blueprint share code:', code);
+          this.shareFeedback = { tone: 'good', text: '✓ Blueprint code ready to copy!' };
+        }
+      } catch {
+        window.prompt('Copy your DebrisGame blueprint share code:', code);
+        this.shareFeedback = { tone: 'good', text: '✓ Blueprint code shown for manual copy.' };
+      }
+      this.renderRightSidebar();
+    });
+
+    el.querySelector('#btn-import-bp-code')?.addEventListener('click', () => {
+      const raw = window.prompt('Paste a DebrisGame blueprint code (DG1:...):');
+      if (!raw) return;
+      const res = decodeBlueprintCode(raw, this.state.unlockedTechIds);
+      if (res.error || !res.blueprint) {
+        this.shareFeedback = { tone: 'bad', text: `⚠ ${res.error ?? 'Invalid blueprint code.'}` };
+        this.renderRightSidebar();
+        return;
+      }
+      if (res.lockedParts && res.lockedParts.length > 0) {
+        this.shareFeedback = {
+          tone: 'warn',
+          text: `⚠ Requires un-researched R&D parts: ${res.lockedParts.slice(0, 3).join(', ')}`,
+        };
+        this.renderRightSidebar();
+        return;
+      }
+      this.movingSubtree = null;
+      this.dragStartAnchor = null;
+      this.state.currentBlueprint = res.blueprint;
+      this.shareFeedback = { tone: 'good', text: `✓ Imported "${res.blueprint.name}" onto the bench!` };
+      this.callbacks.onChange();
+      this.renderRightSidebar();
+    });
 
     el.querySelectorAll('[data-load-bp]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -1342,16 +1453,65 @@ export class BuilderView {
     ctx.translate(hw - this.camX * ppm, hh + this.camY * ppm);
     ctx.scale(ppm, -ppm);
 
+    const nowTs = performance.now();
+    const dtDraw = Math.min(0.05, Math.max(0.001, (nowTs - this.lastDrawTs) / 1000));
+    this.lastDrawTs = nowTs;
+    const acc = getAccessibility(this.state);
+    const pal = getColorblindPalette(acc.colorblindMode);
+
+    // Advance active 2-second bench Shake Test simulation
+    if (this.shakeTest) {
+      this.shakeTest.elapsed += dtDraw;
+      if (
+        !this.shakeTest.snappedPlayed &&
+        this.shakeTest.elapsed >= 0.85 &&
+        this.shakeTest.report.overloadedUids.length > 0
+      ) {
+        this.shakeTest.snappedPlayed = true;
+        sfx.playMetalClank(true);
+      }
+      if (this.shakeTest.elapsed >= this.shakeTest.duration) {
+        const rep = this.shakeTest.report;
+        const failed = rep.overloadedUids.length > 0;
+        this.lastShakeResult = failed
+          ? {
+              passed: false,
+              text: `⚠ PAD COLLAPSE PREDICTED (${Math.round(rep.maxLoadRatio * 100)}% load @ ${rep.launchG.toFixed(1)}G) — Add truss bracing or use a gentler engine!`,
+            }
+          : {
+              passed: true,
+              text: `✓ SHAKE TEST PASSED (Peak joint load ${Math.round(rep.maxLoadRatio * 100)}% @ ${rep.launchG.toFixed(1)}G)`,
+            };
+        this.shakeTest = null;
+        this.renderToolbar();
+        this.renderRightSidebar();
+      }
+    }
+
     const bp = this.state.currentBlueprint;
+    const stressReport = this.shakeTest
+      ? this.shakeTest.report
+      : computeJointStressReport(bp, this.state.scaleConfig, this.state.unlockedTechIds);
+    const overloadedSet = new Set(stressReport.overloadedUids);
+    const shakeElapsed = this.shakeTest?.elapsed ?? 0;
+    const shakeFailureT = this.shakeTest && shakeElapsed >= 0.85 ? shakeElapsed - 0.85 : 0;
+    const shakeVibScale = this.shakeTest && !acc.reducedMotion ? Math.min(1, shakeElapsed * 3) : 0;
 
     // Draw trusses
     for (const t of bp.trusses) {
       drawSchematicTruss(ctx, t.a.x, t.a.y, t.b.x, t.b.y);
     }
 
-    // Draw custom panels
+    // Draw custom panels (with Shake Test vibration / predicted shear drop!)
     for (const p of bp.panels) {
+      const isOver = overloadedSet.has(p.uid);
+      const dropY = isOver && shakeFailureT > 0 ? -3.4 * shakeFailureT * shakeFailureT : 0;
+      const dropX = isOver && shakeFailureT > 0 ? Math.sign((p.a.x + p.b.x) * 0.5 || 1) * 1.1 * shakeFailureT : 0;
+      const vib = shakeVibScale > 0 ? Math.sin(nowTs * 0.06 + p.a.x * 5) * (isOver ? 0.08 : 0.025) * shakeVibScale : 0;
+      ctx.save();
+      ctx.translate(dropX + vib, dropY);
       drawSchematicPanel(ctx, p.a.x, p.a.y, p.b.x, p.b.y, p.thickness, p.material);
+      ctx.restore();
     }
 
     // Draw placed parts using generative SVG sprites
@@ -1366,11 +1526,19 @@ export class BuilderView {
       if (!def) continue;
       const isMoving = Boolean(this.movingSubtree?.uids.has(part.uid));
       const isHoverPick = hoverSelectPart?.uid === part.uid;
+      const isOver = overloadedSet.has(part.uid);
+      const dropY = isOver && shakeFailureT > 0 ? -3.6 * shakeFailureT * shakeFailureT : 0;
+      const dropX = isOver && shakeFailureT > 0 ? Math.sign(part.x || 1) * 1.2 * shakeFailureT : 0;
+      const spin = isOver && shakeFailureT > 0 ? Math.sign(part.x || 1) * -1.8 * shakeFailureT : 0;
+      const vib =
+        shakeVibScale > 0
+          ? Math.sin(nowTs * 0.065 + part.x * 4 + part.y * 3) * (isOver ? 0.09 : 0.025) * shakeVibScale
+          : 0;
 
       ctx.save();
       if (isMoving) ctx.globalAlpha = movingOverlap ? 0.55 : 0.85;
-      ctx.translate(part.x, part.y);
-      ctx.rotate(part.rotation);
+      ctx.translate(part.x + dropX + vib, part.y + dropY);
+      ctx.rotate(part.rotation + spin);
       ctx.scale(1, -1); // SVG is y-down
       const sprite = getPartSprite(part.defId);
       if (sprite) {
@@ -1381,6 +1549,18 @@ export class BuilderView {
         ctx.lineWidth = 0.06;
         ctx.fillRect(-def.width * 0.5, -def.height * 0.5, def.width, def.height);
         ctx.strokeRect(-def.width * 0.5, -def.height * 0.5, def.width, def.height);
+      }
+      // Animated Shake Test launch exhaust plume beneath active engines!
+      if (this.shakeTest && def.thrust && def.thrust > 0 && !isOver) {
+        const flicker = 0.82 + 0.35 * Math.sin(nowTs * 0.09 + part.x * 7);
+        const plumeH = (0.75 + Math.min(1.2, def.thrust / 36000)) * flicker;
+        ctx.fillStyle = def.id === 'engine_ion' ? 'rgba(124, 232, 255, 0.72)' : 'rgba(245, 185, 66, 0.78)';
+        ctx.beginPath();
+        ctx.moveTo(-def.width * 0.28, def.height * 0.48);
+        ctx.lineTo(def.width * 0.28, def.height * 0.48);
+        ctx.lineTo(0, def.height * 0.48 + plumeH);
+        ctx.closePath();
+        ctx.fill();
       }
       if (isMoving) {
         ctx.strokeStyle = movingOverlap ? '#ff5c6c' : '#3ce396';
@@ -1412,6 +1592,36 @@ export class BuilderView {
         seam.kind,
         Boolean(joinsMovingToStatic)
       );
+    }
+
+    // Joint Stress Heatmap Overlay (green = safe, amber = strained, crimson = predicted failure!)
+    const stressLabels: { sx: number; sy: number; text: string; color: string }[] = [];
+    if ((this.showStressOverlay || this.shakeTest) && !this.isGuidedBuild()) {
+      for (const j of stressReport.joints) {
+        const col =
+          j.severity === 'critical' ? pal.bad : j.severity === 'strained' ? pal.warn : pal.good;
+        const rDot = j.severity === 'critical' ? 0.21 : j.severity === 'strained' ? 0.17 : 0.12;
+        ctx.save();
+        ctx.fillStyle = col;
+        ctx.globalAlpha = j.severity === 'safe' ? 0.55 : 0.92;
+        ctx.beginPath();
+        ctx.arc(j.x, j.y, rDot, 0, Math.PI * 2);
+        ctx.fill();
+        if (j.severity !== 'safe') {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 0.055;
+          ctx.beginPath();
+          ctx.arc(j.x, j.y, rDot + 0.12, 0, Math.PI * 2);
+          ctx.stroke();
+          stressLabels.push({
+            sx: hw + (j.x - this.camX) * ppm,
+            sy: hh - (j.y - this.camY) * ppm,
+            text: `${Math.round(j.loadRatio * 100)}%`,
+            color: col,
+          });
+        }
+        ctx.restore();
+      }
     }
 
     // Draw hardpoint & anchor nodes
@@ -1622,6 +1832,43 @@ export class BuilderView {
     }
 
     ctx.restore();
+
+    if (stressLabels.length > 0) {
+      ctx.save();
+      ctx.font = 'bold 10px "Cascadia Code", monospace';
+      for (const sl of stressLabels) {
+        ctx.fillStyle = 'rgba(8, 15, 24, 0.85)';
+        ctx.fillRect(sl.sx + 8, sl.sy - 12, 34, 15);
+        ctx.fillStyle = sl.color;
+        ctx.fillText(sl.text, sl.sx + 10, sl.sy - 1);
+      }
+      ctx.restore();
+    }
+
+    if (this.shakeTest) {
+      const rep = this.shakeTest.report;
+      const collapsing = this.shakeTest.elapsed >= 0.85 && rep.overloadedUids.length > 0;
+      const accent = collapsing ? pal.bad : pal.warn;
+      const msg = collapsing
+        ? `⚠ PREDICTED PAD COLLAPSE (${Math.round(rep.maxLoadRatio * 100)}% LOAD @ ${rep.launchG.toFixed(1)}G) — ADD TRUSSES OR GENTLER ENGINE!`
+        : `⚡ BENCH SHAKE TEST · ${rep.launchG.toFixed(1)}G LAUNCH LOAD · PEAK ${Math.round(rep.maxLoadRatio * 100)}%`;
+      ctx.save();
+      ctx.font = 'bold 11px "Cascadia Code", monospace';
+      const pillW = Math.min(w - 32, Math.max(260, ctx.measureText(msg).width + 28));
+      const pillX = (w - pillW) * 0.5;
+      ctx.fillStyle = 'rgba(10, 18, 28, 0.92)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(pillX, 58, pillW, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.textAlign = 'center';
+      ctx.fillText(msg, w * 0.5, 75);
+      ctx.textAlign = 'left';
+      ctx.restore();
+    }
 
     if (tutLabelPos) {
       ctx.save();

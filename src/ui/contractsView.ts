@@ -2,10 +2,12 @@ import { getCuratedArtifactById } from '../game/catalog';
 import {
   abandonActiveContract,
   acceptContractOffer,
+  CONTRACT_DEFAULT_LAUNCHES,
   ensureContractOffers,
-  formatContractRemaining,
+  formatContractRemainingLaunches,
   getContractExpectedShellId,
   MAX_ACTIVE_CONTRACTS,
+  MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
 } from '../game/contracts';
 import { getDebrisSvgMarkup, UI_ICONS } from '../game/svgAssets';
@@ -29,7 +31,6 @@ export class ContractsView {
   private root: HTMLElement;
   private state: GameState;
   private callbacks: ContractsViewCallbacks;
-  private timerId = 0;
 
   constructor(root: HTMLElement, state: GameState, callbacks: ContractsViewCallbacks) {
     this.root = root;
@@ -39,39 +40,24 @@ export class ContractsView {
       this.callbacks.onUpdate();
     }
     this.render();
-    this.timerId = window.setInterval(() => this.tickTimers(), 1000);
   }
 
   public destroy(): void {
-    window.clearInterval(this.timerId);
-  }
-
-  private tickTimers(): void {
-    const now = Date.now();
-    if (pruneExpiredContracts(this.state, now)) {
-      this.callbacks.onUpdate();
-      this.render();
-      return;
-    }
-    this.root.querySelectorAll<HTMLElement>('[data-expires-at]').forEach((el) => {
-      const ts = Number(el.getAttribute('data-expires-at'));
-      el.textContent = formatContractRemaining(ts, now);
-    });
+    // Launch-based expiration needs no background wall-clock timer
   }
 
   private render(): void {
-    const now = Date.now();
     const active = this.state.contracts.filter((c) => !c.completed);
     const completed = this.state.contracts.filter((c) => c.completed);
     const offers = this.state.contractOffers ?? [];
     const slotsFull = active.length >= MAX_ACTIVE_CONTRACTS;
 
     const activeHtml = active.length
-      ? active.map((c) => this.renderActiveCard(c, now)).join('')
-      : `<div class="card" style="grid-column:1/-1;"><div class="part-desc">No active contracts right now. Pick any Agency cleanup job or Museum Curator acquisition commission below — every contract has a relaxed 1-hour realtime timer with zero failure penalty!</div></div>`;
+      ? active.map((c) => this.renderActiveCard(c)).join('')
+      : `<div class="card" style="grid-column:1/-1;"><div class="part-desc">No active contracts right now. Pick any Agency cleanup job or Museum Curator acquisition commission below — contracts expire by <strong>launches flown</strong> (never while the tab is closed) with zero failure penalty!</div></div>`;
 
     const offersHtml = offers.length
-      ? offers.map((o) => this.renderOfferCard(o, now, slotsFull)).join('')
+      ? offers.map((o) => this.renderOfferCard(o, slotsFull)).join('')
       : `<div class="card"><div class="part-desc">Click <strong>Refresh Offers</strong> to pull new contracts.</div></div>`;
 
     const completedHtml = completed.length
@@ -110,7 +96,7 @@ export class ContractsView {
               <h2 style="font-size:20px;margin-top:4px;">Mission Contracts Board</h2>
               <p class="part-desc" style="margin-top:3px;max-width:740px;">
                 Choose your own Agency cleanup contracts and Museum Curator acquisition commissions.
-                Accepted contracts carry a <strong>1-hour realtime expiration</strong> with <strong>no penalty for failure or dismissal</strong> — expired contracts simply rotate out for fresh offers.
+                Accepted contracts expire after <strong>5–6 launches</strong> (never by wall-clock time while away!) with <strong>no penalty for failure or dismissal</strong> — expired contracts simply rotate out for fresh offers.
               </p>
             </div>
             <div class="museum-stats-row">
@@ -197,12 +183,13 @@ export class ContractsView {
     });
   }
 
-  private renderActiveCard(c: ActiveContract, now: number): string {
+  private renderActiveCard(c: ActiveContract): string {
     const isMuseum = c.source === 'museum';
     const shellId = getContractExpectedShellId(c);
     const shell = SHELL_BADGE[shellId] ?? { code: 'VLEO', cls: 'cyan' };
     const pct = Math.min(100, Math.round((c.progress / Math.max(1, c.targetCount)) * 100));
     const curated = c.targetCatalogId ? getCuratedArtifactById(c.targetCatalogId) : undefined;
+    const remLaunches = c.remainingLaunches ?? (isMuseum ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES);
 
     return `
       <div class="card contract-card ${isMuseum ? 'museum-accent' : ''}">
@@ -211,8 +198,8 @@ export class ContractsView {
             <span class="badge ${isMuseum ? 'amber' : 'cyan'}">${isMuseum ? '★ MUSEUM' : 'AGENCY'}</span>
             <span class="badge ${shell.cls}">BAND: ${shell.code}</span>
           </div>
-          <span class="mono contract-timer" title="1-hour realtime expiration — zero penalty on expiry">
-            ⏱ <span data-expires-at="${c.expiresAtMs ?? now + 3600000}">${formatContractRemaining(c.expiresAtMs, now)}</span>
+          <span class="mono contract-timer" title="Expires after remaining launches — never ticks down while away, zero penalty">
+            🚀 <span>${formatContractRemainingLaunches(remLaunches)}</span>
           </span>
         </div>
 
@@ -246,11 +233,12 @@ export class ContractsView {
     `;
   }
 
-  private renderOfferCard(o: ActiveContract, now: number, slotsFull: boolean): string {
+  private renderOfferCard(o: ActiveContract, slotsFull: boolean): string {
     const isMuseum = o.source === 'museum';
     const shellId = getContractExpectedShellId(o);
     const shell = SHELL_BADGE[shellId] ?? { code: 'VLEO', cls: 'cyan' };
     const curated = o.targetCatalogId ? getCuratedArtifactById(o.targetCatalogId) : undefined;
+    const launchWindow = isMuseum ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES;
 
     return `
       <div class="card contract-card offer ${isMuseum ? 'museum-accent' : ''}">
@@ -260,7 +248,7 @@ export class ContractsView {
             <span class="badge ${shell.cls}">BAND: ${shell.code}</span>
           </div>
           <span class="mono muted" style="font-size:10px;">
-            Expires <span data-expires-at="${o.offerExpiresAtMs ?? now + 3600000}">${formatContractRemaining(o.offerExpiresAtMs, now)}</span>
+            Window: ${launchWindow} launches
           </span>
         </div>
 
@@ -284,7 +272,7 @@ export class ContractsView {
             ${slotsFull ? 'disabled' : ''}
             style="padding:5px 10px;font-size:11px;"
           >
-            ${slotsFull ? 'Slots Full (5/5)' : '+ Accept (1h)'}
+            ${slotsFull ? 'Slots Full (5/5)' : `+ Accept (${launchWindow} launches)`}
           </button>
         </div>
       </div>

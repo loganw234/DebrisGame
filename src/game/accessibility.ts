@@ -72,10 +72,17 @@ export function createDefaultAccessibility(): AccessibilitySettings {
 
   return {
     autoGrabEnabled: true,
+    autoDeployTactical: false,
+    autoSlowOnRelic: true,
+    slowMoToggleMode: false,
     screenShakeIntensity: prefersReduced ? 0 : 1,
     reducedMotion: prefersReduced,
     simpleHud: false,
     colorblindMode: 'none',
+    uiScale: 1.0,
+    readableFont: false,
+    visualAudioCues: false,
+    physicsTolerance: 1.0,
   };
 }
 
@@ -85,6 +92,9 @@ export function getAccessibility(state?: Partial<GameState> | null): Accessibili
   if (!saved) return base;
   return {
     autoGrabEnabled: saved.autoGrabEnabled ?? base.autoGrabEnabled,
+    autoDeployTactical: Boolean(saved.autoDeployTactical),
+    autoSlowOnRelic: saved.autoSlowOnRelic ?? base.autoSlowOnRelic,
+    slowMoToggleMode: Boolean(saved.slowMoToggleMode),
     screenShakeIntensity:
       typeof saved.screenShakeIntensity === 'number'
         ? Math.max(0, Math.min(1, saved.screenShakeIntensity))
@@ -95,6 +105,16 @@ export function getAccessibility(state?: Partial<GameState> | null): Accessibili
       saved.colorblindMode && saved.colorblindMode in COLORBLIND_PALETTES
         ? saved.colorblindMode
         : 'none',
+    uiScale:
+      typeof saved.uiScale === 'number'
+        ? Math.max(0.9, Math.min(1.25, saved.uiScale))
+        : base.uiScale,
+    readableFont: Boolean(saved.readableFont),
+    visualAudioCues: Boolean(saved.visualAudioCues),
+    physicsTolerance:
+      typeof saved.physicsTolerance === 'number'
+        ? Math.max(0.5, Math.min(1.5, saved.physicsTolerance))
+        : base.physicsTolerance,
   };
 }
 
@@ -106,8 +126,12 @@ export function applyAccessibilityDocumentAttrs(acc: AccessibilitySettings): voi
   if (typeof document === 'undefined' || !document.documentElement) return;
   const el = document.documentElement;
   el.setAttribute('data-cb-mode', acc.colorblindMode);
+  el.style.setProperty('--ui-scale', acc.uiScale.toFixed(2));
+  el.style.fontSize = `${Math.round(acc.uiScale * 100)}%`;
   if (acc.reducedMotion) el.setAttribute('data-reduced-motion', '1');
   else el.removeAttribute('data-reduced-motion');
   if (acc.simpleHud) el.setAttribute('data-simple-hud', '1');
   else el.removeAttribute('data-simple-hud');
+  if (acc.readableFont) el.setAttribute('data-readable-font', '1');
+  else el.removeAttribute('data-readable-font');
 }

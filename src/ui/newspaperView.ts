@@ -138,6 +138,224 @@ function renderNewspaperSheetHtml(issue: NewspaperIssue): string {
   `;
 }
 
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines = 12
+): number {
+  const words = text.split(/\s+/);
+  let line = '';
+  let curY = y;
+  let count = 0;
+  for (let i = 0; i < words.length; i++) {
+    const test = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, x, curY);
+      curY += lineHeight;
+      count += 1;
+      line = words[i];
+      if (count >= maxLines - 1) break;
+    } else {
+      line = test;
+    }
+  }
+  if (line && count < maxLines) {
+    ctx.fillText(line, x, curY);
+    curY += lineHeight;
+  }
+  return curY;
+}
+
+/**
+ * Renders an Orbital Gazette front page directly onto a crisp 960x640 archival PNG
+ * (including the player's actual telemetry snapshot!) for instant 1-click saving & sharing.
+ */
+export async function renderGazettePngDataUrl(issue: NewspaperIssue): Promise<string> {
+  const w = 960;
+  const h = 640;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Warm newsprint paper base + subtle border rules
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, '#f4eedc');
+  bg.addColorStop(1, '#e7dec3');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#241e16';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(16, 16, w - 32, h - 32);
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(24, 24, w - 48, h - 48);
+
+  // Top metadata rule
+  ctx.fillStyle = '#4e4434';
+  ctx.font = 'bold 12px "Cascadia Code", monospace';
+  ctx.fillText(`EDITION #${issue.editionNumber} · ${issue.dateLabel.toUpperCase()}`, 42, 48);
+  ctx.textAlign = 'center';
+  ctx.fillText(issue.tag.toUpperCase(), w * 0.5, 48);
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    issue.missionNumber > 0 ? `POST-MISSION #${issue.missionNumber}` : 'GROUND DESK EDITION',
+    w - 42,
+    48
+  );
+  ctx.textAlign = 'left';
+
+  ctx.strokeStyle = '#2c2419';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(40, 58);
+  ctx.lineTo(w - 40, 58);
+  ctx.stroke();
+
+  // Masthead
+  ctx.fillStyle = '#18140e';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 42px Georgia, "Times New Roman", serif';
+  ctx.fillText('THE ORBITAL GAZETTE', w * 0.5, 102);
+  ctx.font = 'italic 15px Georgia, "Times New Roman", serif';
+  ctx.fillStyle = '#4d4232';
+  ctx.fillText(`"All the Debris That's Fit to De-Orbit"`, w * 0.5, 124);
+
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(40, 136);
+  ctx.lineTo(w - 40, 136);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(40, 141);
+  ctx.lineTo(w - 40, 141);
+  ctx.stroke();
+
+  // Headline & subhead
+  ctx.fillStyle = '#14100a';
+  ctx.font = 'bold 28px Georgia, "Times New Roman", serif';
+  const afterHlY = wrapCanvasText(ctx, issue.headline, w * 0.5, 178, w - 96, 33, 2);
+  ctx.fillStyle = '#43392b';
+  ctx.font = 'italic 18px Georgia, "Times New Roman", serif';
+  const afterSubY = wrapCanvasText(ctx, issue.subhead, w * 0.5, afterHlY + 2, w - 120, 23, 2);
+  ctx.textAlign = 'left';
+
+  // Two-column body: Left = Telemetry Snapshot, Right = Story & Ground Control Quote
+  const colY = Math.max(246, afterSubY + 12);
+  const photoX = 44;
+  const photoW = 456;
+  const photoH = 258;
+
+  ctx.fillStyle = '#0a1420';
+  ctx.fillRect(photoX, colY, photoW, photoH);
+  ctx.strokeStyle = '#241e16';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(photoX, colY, photoW, photoH);
+
+  if (issue.snapshotDataUrl) {
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = reject;
+        im.src = issue.snapshotDataUrl!;
+      });
+      ctx.drawImage(img, photoX + 2, colY + 2, photoW - 4, photoH - 4);
+    } catch {
+      // Fallback placeholder if image decode fails
+      ctx.fillStyle = '#7f9db8';
+      ctx.font = '14px monospace';
+      ctx.fillText('ORBITAL TELEMETRY ARCHIVE FRAME', photoX + 80, colY + photoH * 0.5);
+    }
+  } else {
+    // Crisp fallback orbital sketch
+    ctx.strokeStyle = '#6aa5c7';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(photoX + photoW * 0.5, colY + photoH * 0.72, 76, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.arc(photoX + photoW * 0.5, colY + photoH * 0.72, 118, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#b4cce0';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('ORBITAL GAZETTE ARCHIVE TELEMETRY', photoX + 16, colY + 26);
+  }
+
+  // Photo caption bar
+  ctx.fillStyle = '#18212b';
+  ctx.fillRect(photoX, colY + photoH, photoW, 38);
+  ctx.fillStyle = '#dce8f4';
+  ctx.font = '12px "Cascadia Code", monospace';
+  wrapCanvasText(
+    ctx,
+    issue.snapshotCaption ?? 'Telemetry camera snapshot from prior mission.',
+    photoX + 10,
+    colY + photoH + 17,
+    photoW - 20,
+    14,
+    2
+  );
+
+  // Right column copy
+  const copyX = photoX + photoW + 28;
+  const copyW = w - copyX - 44;
+  ctx.fillStyle = '#1e1912';
+  ctx.font = '17px Georgia, "Times New Roman", serif';
+  const afterBodyY = wrapCanvasText(ctx, issue.body, copyX, colY + 18, copyW, 24, 9);
+
+  if (issue.quoteText) {
+    const qY = Math.min(colY + photoH - 58, afterBodyY + 16);
+    ctx.fillStyle = 'rgba(36, 30, 22, 0.08)';
+    ctx.fillRect(copyX, qY, copyW, 88);
+    ctx.fillStyle = '#241e16';
+    ctx.fillRect(copyX, qY, 4, 88);
+    ctx.fillStyle = '#5a4a35';
+    ctx.font = 'bold 11px "Cascadia Code", monospace';
+    ctx.fillText(`${(issue.quoteSpeaker ?? 'GROUND CONTROL').toUpperCase()}:`, copyX + 14, qY + 20);
+    ctx.fillStyle = '#1a150f';
+    ctx.font = 'italic 15px Georgia, "Times New Roman", serif';
+    wrapCanvasText(ctx, `“${issue.quoteText}”`, copyX + 14, qY + 42, copyW - 24, 20, 3);
+  }
+
+  // Footer
+  ctx.fillStyle = '#6c5f4b';
+  ctx.font = '11px "Cascadia Code", monospace';
+  ctx.fillText('DEBRISGAME · ORBITAL CLEANUP & SALVAGE', 42, h - 34);
+  ctx.textAlign = 'right';
+  ctx.fillText('loganw234.github.io/DebrisGame', w - 42, h - 34);
+  ctx.textAlign = 'left';
+
+  return canvas.toDataURL('image/png');
+}
+
+async function downloadGazetteFrontPage(issue: NewspaperIssue, btn?: HTMLButtonElement | null): Promise<void> {
+  const prevText = btn?.textContent ?? '';
+  if (btn) btn.textContent = 'Saving PNG…';
+  try {
+    const url = await renderGazettePngDataUrl(issue);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `orbital-gazette-edition-${issue.editionNumber}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (btn) btn.textContent = '✓ Saved PNG!';
+    window.setTimeout(() => {
+      if (btn) btn.textContent = prevText;
+    }, 1800);
+  } catch {
+    if (btn) btn.textContent = prevText;
+  }
+}
+
 /**
  * Displays a single Orbital Gazette front page modal over the app.
  */
@@ -153,6 +371,7 @@ export function showNewspaperModal(
     <div class="gazette-modal-wrap">
       ${renderNewspaperSheetHtml(issue)}
       <div class="gazette-actions">
+        <button class="btn primary" id="gz-save-png" title="Download this front page as a shareable PNG image">📷 Save Front Page (PNG)</button>
         ${onOpenArchive ? `<button class="btn" id="gz-archive">Past Issues Archive</button>` : ''}
         <button class="btn success" id="gz-close">Toss on Desk &amp; Continue →</button>
       </div>
@@ -164,6 +383,9 @@ export function showNewspaperModal(
   const cleanup = () => {
     overlay.remove();
   };
+  overlay.querySelector('#gz-save-png')?.addEventListener('click', (e) => {
+    void downloadGazetteFrontPage(issue, e.currentTarget as HTMLButtonElement);
+  });
   overlay.querySelector('#gz-close')!.addEventListener('click', () => {
     cleanup();
     onClose();
@@ -212,6 +434,7 @@ export function showGazetteArchiveModal(
             <h2 style="font-size:17px;margin-top:2px;">The Orbital Gazette — Collected Clippings</h2>
           </div>
           <div class="btn-row">
+            ${activeIssue ? `<button class="btn success" id="gz-arch-save-png">📷 Save Front Page (PNG)</button>` : ''}
             <button class="btn" id="gz-replay-intro">Replay Opening Incident</button>
             <button class="btn primary" id="gz-arch-close">Close</button>
           </div>
@@ -225,6 +448,9 @@ export function showGazetteArchiveModal(
       </div>
     `;
 
+    overlay.querySelector('#gz-arch-save-png')?.addEventListener('click', (e) => {
+      if (activeIssue) void downloadGazetteFrontPage(activeIssue, e.currentTarget as HTMLButtonElement);
+    });
     overlay.querySelector('#gz-arch-close')!.addEventListener('click', () => {
       overlay.remove();
       onClose();

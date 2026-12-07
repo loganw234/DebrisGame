@@ -89,6 +89,43 @@
   transition-duration: 0.001ms !important;
 }
 
+/* Readable / Dyslexia-friendly spaced sans telemetry */
+:root[data-readable-font='1'] {
+  --font-mono: 'Inter', 'Segoe UI', 'Verdana', system-ui, sans-serif;
+}
+:root[data-readable-font='1'] body {
+  letter-spacing: 0.025em;
+  line-height: 1.48;
+}
+
+/* Visual Audio Cue captions in flight */
+.audio-cue-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.audio-cue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(8, 16, 26, 0.92);
+  border: 1px solid var(--cyan);
+  color: var(--text);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
+}
+.audio-cue-pill.warn { border-color: var(--amber); color: var(--amber); }
+.audio-cue-pill.bad { border-color: var(--red); color: var(--red); }
+.audio-cue-pill.good { border-color: var(--green); color: var(--green); }
+.audio-cue-pill.rare { border-color: var(--violet); color: var(--violet); }
+
 .cb-swatch-row {
   display: flex;
   flex-wrap: wrap;

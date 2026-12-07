@@ -1,7 +1,9 @@
 import { CURATED_ARTIFACTS, getCuratedArtifactById } from './catalog';
 import { ActiveContract, GameState } from './types';
 
-export const CONTRACT_DURATION_MS = 60 * 60 * 1000; // 1 hour realtime expiration (no penalty on expiry!)
+export const CONTRACT_DURATION_MS = 60 * 60 * 1000; // Legacy constant retained for backwards compatibility
+export const CONTRACT_DEFAULT_LAUNCHES = 5; // Contracts expire by completed launches, not wall-clock time!
+export const MUSEUM_CONTRACT_LAUNCHES = 6;
 export const MAX_ACTIVE_CONTRACTS = 5;
 export const OFFER_POOL_SIZE = 6;
 
@@ -34,8 +36,14 @@ export function getContractExpectedShellId(c: ActiveContract): ShellId {
   return 'vleo';
 }
 
+export function formatContractRemainingLaunches(remainingLaunches?: number): string {
+  const n = remainingLaunches ?? CONTRACT_DEFAULT_LAUNCHES;
+  if (n <= 0) return 'EXPIRED';
+  return n === 1 ? '1 launch left' : `${n} launches left`;
+}
+
 export function formatContractRemaining(expiresAtMs: number | undefined, nowMs = Date.now()): string {
-  if (!expiresAtMs) return '60m 00s';
+  if (!expiresAtMs) return `${CONTRACT_DEFAULT_LAUNCHES} launches left`;
   const remSec = Math.max(0, Math.floor((expiresAtMs - nowMs) / 1000));
   if (remSec <= 0) return 'EXPIRED';
   const mins = Math.floor(remSec / 60);
@@ -219,47 +227,60 @@ function buildAgencyOffer(state: GameState, nowMs: number, variantIdx: number): 
 }
 
 /**
- * Quietly removes expired uncompleted active contracts (ZERO failure penalty!)
- * and refreshes any expired available offers on the Contracts board.
- * Returns true if any contract or offer changed.
+ * Migrates legacy timestamped contracts to launch-based expiry, prunes any uncompleted
+ * contracts with 0 launches left (ZERO penalty!), and ensures the offer pool is stocked.
+ * Never expires contracts based on wall-clock time while a tab is closed!
  */
 export function pruneExpiredContracts(state: GameState, nowMs = Date.now()): boolean {
   let changed = false;
 
-  // 1. Prune expired uncompleted active contracts with zero consequence!
+  // 1. Migrate any legacy active contract missing remainingLaunches
+  for (const c of state.contracts) {
+    if (!c.completed && typeof c.remainingLaunches !== 'number') {
+      c.remainingLaunches = c.source === 'museum' ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES;
+      changed = true;
+    }
+  }
+
+  // 2. Quietly remove any uncompleted active contracts at <= 0 launches left (zero consequence!)
   const beforeActive = state.contracts.length;
   state.contracts = state.contracts.filter((c) => {
     if (c.completed) return true;
-    if (c.expiresAtMs && nowMs >= c.expiresAtMs) return false;
+    if (typeof c.remainingLaunches === 'number' && c.remainingLaunches <= 0) return false;
     return true;
   });
   if (state.contracts.length !== beforeActive) {
     changed = true;
   }
 
-  // 2. Ensure existing legacy active contracts have a 1-hour expiration timestamp
-  for (const c of state.contracts) {
-    if (!c.completed && !c.expiresAtMs) {
-      c.acceptedAtMs = nowMs;
-      c.expiresAtMs = nowMs + CONTRACT_DURATION_MS;
-      changed = true;
-    }
-  }
-
-  // 3. Prune expired available board offers & refill up to OFFER_POOL_SIZE
-  const offers = state.contractOffers ?? [];
-  const validOffers = offers.filter((o) => !o.offerExpiresAtMs || nowMs < o.offerExpiresAtMs);
-  if (validOffers.length !== offers.length || !state.contractOffers) {
-    state.contractOffers = validOffers;
-    changed = true;
-  }
-
-  if (state.contractOffers.length < OFFER_POOL_SIZE) {
+  // 3. Ensure available board offers are stocked
+  if (!state.contractOffers || state.contractOffers.length < OFFER_POOL_SIZE) {
     ensureContractOffers(state, nowMs, false);
     changed = true;
   }
 
   return changed;
+}
+
+/**
+ * Advances launch-based contract timers after each completed mission!
+ * Decrements remainingLaunches on uncompleted active contracts, quietly retires any hitting 0
+ * with ZERO penalty, and refreshes available board offers naturally.
+ */
+export function advanceContractLaunches(state: GameState, nowMs = Date.now()): boolean {
+  let changed = false;
+  for (const c of state.contracts) {
+    if (c.completed) continue;
+    const prev = typeof c.remainingLaunches === 'number'
+      ? c.remainingLaunches
+      : c.source === 'museum'
+        ? MUSEUM_CONTRACT_LAUNCHES
+        : CONTRACT_DEFAULT_LAUNCHES;
+    c.remainingLaunches = prev - 1;
+    changed = true;
+  }
+  const pruned = pruneExpiredContracts(state, nowMs);
+  return changed || pruned;
 }
 
 /**
@@ -304,10 +325,12 @@ export function acceptContractOffer(state: GameState, offerId: string, nowMs = D
   if (idx === -1) return false;
 
   const [picked] = offers.splice(idx, 1);
+  const launches = picked.source === 'museum' ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES;
   state.contracts.push({
     ...picked,
+    remainingLaunches: picked.remainingLaunches ?? launches,
     acceptedAtMs: nowMs,
-    expiresAtMs: nowMs + CONTRACT_DURATION_MS,
+    expiresAtMs: undefined,
     offerExpiresAtMs: undefined,
   });
   ensureContractOffers(state, nowMs, false);
