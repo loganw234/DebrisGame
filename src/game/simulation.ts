@@ -311,7 +311,8 @@ export class FlightSimulation {
   public fixtures: { fixture: planck.Fixture; meta: CraftFixtureMeta }[] = [];
 
   // Craft runtime state
-  public throttle = 0; // 0..1
+  public throttle = 0; // 0..1 commanded throttle
+  public effectiveThrottle = 0; // 0..1 actual thrust output (0 when fuel is empty or no active engine)
   public fuel = 0;
   public maxFuel = 0;
   public ammo = 0;
@@ -329,6 +330,7 @@ export class FlightSimulation {
   public chuteDeployed = false;
   public currentStage = 0;
   public thermalStress = 0; // 0..100
+  public thermalAutoBraking = false;
   public craftDestroyed = false;
   public elapsedSec = 0;
   public timeWarp = 1;
@@ -1844,6 +1846,21 @@ export class FlightSimulation {
     }
   }
 
+  public killThrottle(): void {
+    if (this.finished) return;
+    this.throttle = 0;
+    this.manualOverrideTimer = Math.max(this.manualOverrideTimer, 3.2);
+    this.guidancePhase = this.guidanceEnabled ? 'override' : 'manual';
+  }
+
+  public fullThrottle(): void {
+    if (this.finished) return;
+    this.throttle = 1;
+    if (!this.launched) this.launched = true;
+    this.manualOverrideTimer = Math.max(this.manualOverrideTimer, 2.2);
+    this.guidancePhase = this.guidanceEnabled ? 'override' : 'manual';
+  }
+
   public toggleGuidance(): void {
     if (this.finished) return;
     if (!this.launched) {
@@ -2497,14 +2514,17 @@ export class FlightSimulation {
     }
 
     // Apply engine thrust & propellant burn
+    this.effectiveThrottle = 0;
     if (this.throttle > 0.01 && this.fuel > 0 && activeThrust > 0) {
       const effIsp = activeIspWeight / activeThrust;
       const fMag = activeThrust * this.throttle;
       const burnKg = (fMag / Math.max(1, effIsp)) * dt;
       const actualBurn = Math.min(this.fuel, burnKg);
       this.fuel -= actualBurn;
+      if (this.fuel < 1e-4) this.fuel = 0;
 
       const scale = actualBurn / Math.max(1e-6, burnKg);
+      this.effectiveThrottle = this.throttle * scale;
       this.craftBody.applyForceToCenter(
         planck.Vec2(noseX * fMag * scale, noseY * fMag * scale),
         true
@@ -2785,9 +2805,10 @@ export class FlightSimulation {
       }
     }
 
-    // Speed envelope evaluation, steep re-entry heating & thermal slow-mo reaction warning
+    // Speed envelope evaluation, steep re-entry heating, passive overspeed auto-braking, & thermal slow-mo reaction warning
     const prevThermal = this.thermalStress;
     const radialVelNow = craftVel.x * ux + craftVel.y * uy;
+    const throttleCut = this.throttle <= 0.02 || this.effectiveThrottle <= 0.01;
     const steepReentryHeat =
       this.launched &&
       alt < this.scaleCfg.atmosphereHeight * 0.85 &&
@@ -2795,27 +2816,92 @@ export class FlightSimulation {
       speed > this.targetOrbitalSpeed * 0.82 &&
       !this.chuteDeployed;
 
+    // Passive Thermal Safety Governor: when the player kills throttle (or runs out of thrust) while
+    // overspeeding or diving hot, smoothly bleed excess speed down to a safe envelope on its own!
+    // Braking ramps up progressively as thermal stress rises so gentle overshoots feel natural
+    // while hot thermal emergencies reliably save the craft once throttle is cut.
+    this.thermalAutoBraking = false;
+    if (this.launched && throttleCut && speed > 1) {
+      const orbitalSafeTarget = this.planEstimate.maxSafeSpeed * 0.96;
+      const reentrySafeTarget = Math.min(orbitalSafeTarget, this.targetOrbitalSpeed * 0.78);
+      const heatUrgency = Math.max(0, Math.min(1, this.thermalStress / 55));
+      let brakeTarget: number | null = null;
+      let brakeRate = 0;
+      let brakeFloor = 0;
+
+      if (steepReentryHeat && speed > reentrySafeTarget) {
+        brakeTarget = reentrySafeTarget;
+        brakeRate = 0.32 + heatUrgency * 0.55;
+        brakeFloor = this.targetOrbitalSpeed * (0.03 + heatUrgency * 0.05);
+      } else if (
+        alt >= this.scaleCfg.atmosphereHeight * 0.7 &&
+        speed > orbitalSafeTarget &&
+        (speed > this.planEstimate.maxSafeSpeed || this.thermalStress > 1)
+      ) {
+        brakeTarget = orbitalSafeTarget;
+        brakeRate = 0.22 + heatUrgency * 0.78;
+        brakeFloor = this.targetOrbitalSpeed * (0.025 + heatUrgency * 0.055);
+      }
+
+      if (brakeTarget !== null) {
+        const excess = speed - brakeTarget;
+        const decel = Math.min(excess / Math.max(dt, 1e-3), excess * brakeRate + brakeFloor);
+        const brakeForce = decel * craftMass;
+        this.craftBody.applyForceToCenter(
+          planck.Vec2(-(craftVel.x / speed) * brakeForce, -(craftVel.y / speed) * brakeForce),
+          true
+        );
+        this.thermalAutoBraking = true;
+        if (this.guidanceEnabled && this.manualOverrideTimer > 0 && this.manualOverrideTimer < 0.5) {
+          this.manualOverrideTimer = 0.5;
+        }
+
+        // Visible retro-vent braking wisps ahead of the craft so auto-deceleration reads clearly
+        if (Math.random() < 0.45) {
+          const vxDir = craftVel.x / speed;
+          const vyDir = craftVel.y / speed;
+          this.sparks.push({
+            x: craftPos.x + vxDir * 2.4 + (Math.random() - 0.5) * 1.4,
+            y: craftPos.y + vyDir * 2.4 + (Math.random() - 0.5) * 1.4,
+            vx: craftVel.x + vxDir * (18 + Math.random() * 14),
+            vy: craftVel.y + vyDir * (18 + Math.random() * 14),
+            life: 0.24,
+            maxLife: 0.24,
+            color: '#9ee8ff',
+            size: 2.0,
+          });
+        }
+      }
+    }
+
     const totalThermalMul = heatShieldMul * this.passives.thermalRateMul;
     if (!this.launched || alt < this.scaleCfg.atmosphereHeight * 0.7) {
       this.speedStatus = 'surface';
       if (steepReentryHeat) {
-        const heatRate = (18 + ((speed - this.targetOrbitalSpeed * 0.82) / Math.max(1, this.targetOrbitalSpeed)) * 60) * totalThermalMul;
+        const reentryCoastScale = throttleCut && this.thermalStress >= 55 ? 0.35 : 1.0;
+        const heatRate =
+          (18 + ((speed - this.targetOrbitalSpeed * 0.82) / Math.max(1, this.targetOrbitalSpeed)) * 60) *
+          totalThermalMul *
+          reentryCoastScale;
         this.thermalStress += dt * heatRate;
       } else {
-        this.thermalStress = Math.max(0, this.thermalStress - dt * 16);
+        this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 20 : 16));
       }
     } else if (speed > this.planEstimate.maxSafeSpeed) {
       this.speedStatus = 'high';
       const excessRatio = (speed - this.planEstimate.maxSafeSpeed) / Math.max(1, this.targetOrbitalSpeed);
       if (excessRatio > 0.1) {
-        this.thermalStress += dt * (14 + excessRatio * 58) * totalThermalMul;
+        const coastHeatScale = !throttleCut ? 1.0 : this.thermalStress >= 52 ? 0.32 : 0.92;
+        this.thermalStress += dt * (14 + excessRatio * 58) * totalThermalMul * coastHeatScale;
+      } else if (throttleCut) {
+        this.thermalStress = Math.max(0, this.thermalStress - dt * 16);
       }
     } else if (speed < this.planEstimate.minSafeSpeed) {
       this.speedStatus = 'low';
-      this.thermalStress = Math.max(0, this.thermalStress - dt * 10);
+      this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 16 : 10));
     } else {
       this.speedStatus = 'nominal';
-      this.thermalStress = Math.max(0, this.thermalStress - dt * 14);
+      this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 20 : 14));
     }
 
     if (this.thermalStress < 22) {
@@ -2823,12 +2909,12 @@ export class FlightSimulation {
     } else if (this.heatWarningArmed && this.thermalStress >= 42 && this.thermalStress > prevThermal) {
       this.heatWarningArmed = false;
       this.thermalWarningSurvived = true;
-      this.pushAudioCue('🔥', 'THERMAL WARNING — CUT THROTTLE / CHUTE', 'bad');
-      this.pushToast('THERMAL BUILDUP CRITICAL! Cut throttle [X], burn retrograde, or deploy chute!', 'bad');
+      this.pushAudioCue('🔥', 'THERMAL WARNING — CUT THROTTLE [X]', 'bad');
+      this.pushToast('THERMAL BUILDUP CRITICAL! Cut throttle [X] to auto-brake to safe speed, or deploy chute!', 'bad');
       this.triggerImpactSlowMo(
         0,
         1.4,
-        `THERMAL CRITICAL · ${Math.round(this.thermalStress)}% — COUNTER NOW!`,
+        `THERMAL CRITICAL · ${Math.round(this.thermalStress)}% — CUT THROTTLE [X]!`,
         'heat'
       );
     }

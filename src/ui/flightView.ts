@@ -374,8 +374,8 @@ export class FlightView {
       this.slowMoToggled = !this.slowMoToggled;
       return;
     }
-    if (k === 'x') this.sim.throttle = 0;
-    else if (k === 'z') this.sim.throttle = 1;
+    if (k === 'x') this.sim.killThrottle();
+    else if (k === 'z') this.sim.fullThrottle();
     else if (k === 'g') this.sim.toggleGuidance();
     else if (k === 'f') this.sim.toggleSas();
     else if (k === 'c') this.sim.toggleAutoDefense();
@@ -690,7 +690,7 @@ export class FlightView {
 
       this.sim.step(dt, input);
       sfx.updateFlightAmbience(
-        this.sim.throttle,
+        this.sim.effectiveThrottle,
         this.sim.currentAirDensity,
         this.sim.currentSpeed,
         this.sim.launched && !this.sim.finished && !this.sim.paused
@@ -790,7 +790,10 @@ export class FlightView {
     this.elSpeedSafe.style.width = `${Math.max(4, maxPct - minPct)}%`;
     this.elSpeedNeedle.style.left = `calc(${curPct}% - 1.5px)`;
 
-    if (this.sim.speedStatus === 'surface') {
+    if (this.sim.thermalAutoBraking) {
+      this.elSpeedStatus.textContent = 'AUTO-BRAKING';
+      this.elSpeedStatus.className = 'val-amber';
+    } else if (this.sim.speedStatus === 'surface') {
       this.elSpeedStatus.textContent = 'ATMO / PAD';
       this.elSpeedStatus.className = 'val-cyan';
     } else if (this.sim.speedStatus === 'nominal') {
@@ -821,15 +824,21 @@ export class FlightView {
 
     // Live vertical throttle meter & schematic SVG Attitude/Horizon Dial
     const thrPct = Math.round(this.sim.throttle * 100);
+    const fuelDryWithThrottle = this.sim.fuel <= 0 && this.sim.throttle > 0.01;
     this.elThrottleFill.style.height = `${thrPct}%`;
-    this.elThrottlePct.textContent = `${thrPct}%`;
+    this.elThrottleFill.style.opacity = fuelDryWithThrottle ? '0.28' : '1';
+    this.elThrottlePct.textContent = fuelDryWithThrottle ? 'DRY' : `${thrPct}%`;
     this.updateAttitudeDial();
 
     if (this.sim.thermalStress > 1) {
       this.elThermalWrap.style.display = 'flex';
       this.elThermalBar.style.width = `${Math.min(100, this.sim.thermalStress)}%`;
       const tTxt = this.root.querySelector('#hud-thermal-txt');
-      if (tTxt) tTxt.textContent = `${Math.round(this.sim.thermalStress)}%`;
+      if (tTxt) {
+        tTxt.textContent = this.sim.thermalAutoBraking
+          ? `${Math.round(this.sim.thermalStress)}% · BRAKING`
+          : `${Math.round(this.sim.thermalStress)}%`;
+      }
     } else {
       this.elThermalWrap.style.display = 'none';
     }

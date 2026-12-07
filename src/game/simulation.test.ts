@@ -755,8 +755,9 @@ describe('DebrisGame core physics & catalog', () => {
     sim.originY += 260;
     sim.debris = [];
 
-    // Push craft well above safe speed band to cause real overspeed thermal buildup
+    // Push craft well above safe speed band under active thrust to cause real overspeed thermal buildup
     sim.craftBody.setLinearVelocity(planck.Vec2(190, 0));
+    sim.throttle = 0.8;
     let heatSlowMoSeen = false;
     for (let i = 0; i < 180; i++) {
       sim.step(1 / 60, {
@@ -2214,5 +2215,82 @@ describe('DebrisGame core physics & catalog', () => {
       aimWorldY: cp.y,
     });
     expect(sim.effectiveTimeScale).toBe(0.5);
+  });
+
+  it('auto-brakes an overspeeding craft back to safe speed and cools off when throttle is killed', () => {
+    const state = makeTestState('compact');
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = true; // verify killThrottle() holds throttle at 0 even with autopilot enabled
+
+    const rOrb = state.scaleConfig.planetRadius + state.scaleConfig.shells[0].targetAlt;
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    // Start well above maxSafeSpeed with existing thermal stress
+    const initialOverspeed = sim.planEstimate.maxSafeSpeed * 1.55;
+    sim.craftBody.setLinearVelocity(planck.Vec2(initialOverspeed, 0));
+    sim.thermalStress = 52;
+    sim.killThrottle();
+
+    let sawAutoBraking = false;
+    for (let i = 0; i < 240 && !sim.finished; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        aimWorldX: 0,
+        aimWorldY: rOrb,
+      });
+      if (sim.thermalAutoBraking) sawAutoBraking = true;
+    }
+
+    expect(sim.finished).toBe(false);
+    expect(sawAutoBraking).toBe(true);
+    expect(sim.currentSpeed).toBeLessThanOrEqual(sim.planEstimate.maxSafeSpeed);
+    expect(sim.thermalStress).toBeLessThan(40);
+  });
+
+  it('cuts effectiveThrottle to 0 when fuel runs dry even while throttle lever stays on', () => {
+    const state = makeTestState('compact');
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + state.scaleConfig.shells[0].targetAlt;
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(sim.targetOrbitalSpeed, 0));
+
+    // With fuel present and throttle at 100%, effectiveThrottle reflects live thrust
+    sim.throttle = 1;
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: 0,
+      aimWorldY: rOrb,
+    });
+    expect(sim.effectiveThrottle).toBeGreaterThan(0.5);
+
+    // Once propellant is empty, effectiveThrottle immediately drops to 0 so engine sound stops
+    sim.fuel = 0;
+    sim.throttle = 1;
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: 0,
+      aimWorldY: rOrb,
+    });
+    expect(sim.throttle).toBe(1);
+    expect(sim.effectiveThrottle).toBe(0);
+    // Normal orbital coasting with zero fuel should NOT trigger thermal auto-braking
+    expect(sim.thermalAutoBraking).toBe(false);
   });
 });
