@@ -2691,4 +2691,126 @@ describe('DebrisGame core physics & catalog', () => {
     expect(sim.summary?.outcome).toBe('landed');
     expect(sim.summary?.ringCleanupGained['vleo']).toBeCloseTo(midFlightCleanup, 2);
   });
+
+  it('disperses heavy derelicts on head-on hypervelocity impact and triggers Kessler 100% Cascade + Gazette edition', () => {
+    const state = makeTestState('compact');
+    state.scaleConfig.impactSlowMoEnabled = false;
+    state.kesslerIndex = 96; // near critical threshold!
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 445;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.originX = 0;
+    sim.originY = rOrb;
+    sim.craftBody.setTransform(planck.Vec2(0, 0), -Math.PI / 2);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc + 25, 0));
+
+    // Place a heavy derelict dead ahead on a high-speed head-on impact vector
+    const heavyDerelict: LiveDebris = {
+      id: 'heavy_headon',
+      tier: 'catalog',
+      shellId: 'leo',
+      x: 10,
+      y: rOrb,
+      vx: vCirc - 55, // ~80 m/s relative closing speed!
+      vy: 0,
+      angle: 0.4,
+      omega: 1.2,
+      mass: 140,
+      radius: 1.6,
+      material: 'Upper Booster Stage',
+      color: '#c8b2ff',
+      catalog: { ...CURATED_ARTIFACTS[2] },
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    const bystander: LiveDebris = {
+      id: 'cascade_bystander',
+      tier: 'catalog',
+      shellId: 'leo',
+      x: 35,
+      y: rOrb + 15,
+      vx: vCirc,
+      vy: 0,
+      angle: 0,
+      omega: 0.5,
+      mass: 80,
+      radius: 1.2,
+      material: 'comm bus',
+      color: '#ff7a90',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    sim.debris = [heavyDerelict, bystander];
+
+    for (let i = 0; i < 65 && !sim.finished; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        aimWorldX: 10,
+        aimWorldY: rOrb,
+      });
+    }
+
+    // Impact shattered the heavy derelict into shards & pushed live Kessler to 100% Cascade!
+    expect(heavyDerelict.removed).toBe(true);
+    expect(sim.kesslerEvents).toBeGreaterThanOrEqual(2);
+    expect(sim.kesslerCascadeTriggered).toBe(true);
+    expect(sim.liveKesslerIndex).toBe(100);
+    expect(sim.debris.some((d) => d.material === 'Kessler shrapnel')).toBe(true);
+
+    // Verify Gazette generates the dedicated Sky Lockdown 100% emergency front page
+    const paper = evaluateMissionNewspaper(
+      { ...state, seenStoryEvents: ['campaign_victory', 'moon_discovered', 'museum_opened'] },
+      {
+        missionNumber: 8,
+        outcome: 'crashed',
+        landingZone: null,
+        touchdownSpeed: 0,
+        durationSec: 40,
+        dustCaptured: 0,
+        microCaptured: 0,
+        smallCaptured: 0,
+        debrisVaporized: 0,
+        debrisEjected: 0,
+        catalogReturned: [],
+        catalogMuseumReturned: [],
+        catalogDeorbited: [],
+        catalogExited: [],
+        bountyEarnings: 0,
+        salvageEarnings: 0,
+        catalogBonus: 0,
+        contractBonus: 0,
+        partReuseRefund: 0,
+        recoveryCost: 0,
+        saltwaterPenalty: 0,
+        restrictedFine: 0,
+        autoDroneCollisions: 0,
+        autoDroneDamageCost: 0,
+        damagedAutoSiteIds: [],
+        launchCostPaid: 0,
+        netCash: 0,
+        researchEarned: 0,
+        playerDebrisCreated: null,
+        kesslerEvents: sim.kesslerEvents,
+        kesslerCascadeTriggered: true,
+        eligibleForAutomation: false,
+        blueprintName: 'Reckless Rammer',
+        targetShellId: 'leo',
+        corkWornAway: false,
+        conjunctionsPrevented: 0,
+        moonDiscoveredNow: false,
+        ringCleanupGained: {},
+      },
+      createDefaultRingCleanup()
+    );
+    expect(paper?.headline).toContain('KESSLER CASCADE HITS 100%');
+  });
 });

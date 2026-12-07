@@ -425,6 +425,7 @@ export interface MissionSummary {
   researchEarned: number;
   playerDebrisCreated: CatalogEntry | null;
   kesslerEvents: number;
+  kesslerCascadeTriggered?: boolean;
   eligibleForAutomation: boolean;
   blueprintName: string;
   targetShellId: string;

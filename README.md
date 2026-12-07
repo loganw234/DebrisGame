@@ -40,7 +40,8 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
 
 ## Key Features
 
-- **Guided Onboarding & Teaching Relics:**
+- **Main Menu, Guided Onboarding & Teaching Relics:**
+  - **Main Menu & Living Sky Backdrop:** Launch into an animated orbital horizon where your own saved Hangar blueprints (plus stock designs) drift across the sky sweeping ambient dust, with immediate access to **Continue / New Campaign**, **Pre-Game Settings & Accessibility**, **Opening Incident Replay**, and the in-engine **Watch Trailer** showcase.
   - Fresh runs (`?fresh=1` or Reset Campaign) walk players step-by-step through assembling the free **\$0 Bootstrap Cork-Dart**, taking a 3-stop spotlighted tour of the **Flightplan Map**, and flying a hands-free **Autopilot** first orbit before unlocking the full workbench and menus.
   - **First-Steps Gallery (`EDU-0001`–`EDU-0004`):** Four milestone relics each teach one core verb—**First Orbital Dust Jar** (*Sweep & Return*), **Marked Vanguard Paint Fleck** (*Course Nudge* in VLEO, requiring zero extra tech), **Battle-Worn Cork Pad** (*Wear & Refurbish*), and **Self-Salvaged Wreck Fragment** (*Clean Your Own Mess*, displayed alongside the original *Orbital Gazette* headline from when you lost it).
 - **Modular + Freeform Craft Builder:**
@@ -52,7 +53,7 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
   - **Target Lock (`[T]`)** or click-to-lock on Map with rendezvous distance, closing speed, and screen-edge guidance chevrons.
   - **Progressive Capture & Defense Arsenal:** Auto Point-Defense Kinetic Cannon (`[C]` / `LMB`), **Mechanical Cable Harpoon Winch** (Tier 1 tethered reel & small-item securing), **Zero-Ammo Laser Ablation Nudger** (Tier 2 continuous optical beam), **Weighted Kevlar Capture Net (`[N]`)**, **Magnetic Tractor Beam (`RMB` / `[E]`)**, **Mag-Lock Salvage Clamps (`[J]`)**, **De-Orbit Drag-Sails (`[V]`)**, **Ablative Heat Shield**, and **Hall-Effect Ion Thruster**.
   - **Post-Flight Catch Map:** Every debrief draws your exact craft with caught grain/fragment counts per panel, dashed deflection vectors where debris bounced and escaped, sheared segment callouts, and an actionable **Builder Note**.
-  - **Dynamic Conjunction Alerts & Lethal Outer Rings:** Intercept converging derelicts before countdown expires for bonus payouts, and armor up with Whipple Shields, Bulkheads, and Rotary Point-Defense before tackling `SSO-X`, `MEO`, and `GEO`.
+  - **Dynamic Conjunction Alerts, High-Speed Shatter & Kessler 100% Cascade:** Intercept converging derelicts before countdown expires for bonus payouts, avoid ramming heavy boosters head-on above `32 m/s` (which disperses them into glowing high-speed fragments), and keep orbital shells below critical density—or watch the **Kessler 100% Cascade Event** ripple multi-wave chain shockwaves across every orbital ring and print an emergency `"SKY LOCKDOWN"` *Orbital Gazette* front page.
 - **~80,000 Tracked Catalog Objects & Orbital Heritage Museum:**
   - Force tracked objects into re-entry or orbital exit for bounties & Discovery entries, or bring them home intact on a **Mag-Lock Clamp** (or winched recovery bay for compact relics) to exhibit 20+ real-world space-history artifacts and comical orbital oddities—complete with educational plaques, Curator notes, and acquisition grants.
 - **19-Node Linked Tech Tree, Field-Data Goals & Autonomous Fleet:**
@@ -88,13 +89,27 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
 
 ```bash
 npm install
-npm run dev       # play locally at http://localhost:5178 (append ?fresh=1 for isolated fresh run)
-npm test          # run 54 Vitest physics, onboarding, security, catalog, assist & narrative tests
-npm run build     # TypeScript check + production Vite bundle (dist/)
+npm run dev            # play locally at http://localhost:5178 (?fresh=1 for fresh run, ?trailer=1 for trailer)
+npm test               # run 55 Vitest physics, onboarding, security, catalog, assist & Kessler tests
+npm run build          # TypeScript check + production Vite bundle (dist/)
+npm run record-trailer # render a fresh 1080p30 MP4 + stereo audio trailer headlessly into captures/trailer/
 ```
 
-### Showcase Media Capture (Windows + FFmpeg)
-To record a 1080p MP4 + periodic PNG screenshots + visual contact sheet of a fresh playthrough:
+### Regenerating the Scripted Trailer (Headless 1080p MP4)
+The built-in **Trailer Director** (`src/ui/trailerDirector.ts`) stages an isolated ~3.3-minute tour of the full game—including the Coffee-Mug Incident, Shake Test failure & live launch pad collapse, truss-braced sweeping & Post-Flight Catch Map, comedic headfirst heavy-object fragmentation, Harpoon/Laser/`0.25×` Slow-Mo/Net/Mag-Lock salvage, the **Kessler 100% Cascade Event**, Tech Tree, Autonomous Fleet, Orbital Heritage Museum, and Accessibility Suite—with smooth crossfade transitions and synced procedural audio.
+
+- **Watch live in-browser:** click **Watch Trailer** on the Main Menu or open `?trailer=1`.
+- **Render headless 1080p MP4** (requires local Chrome/Edge + `ffmpeg` on `PATH`, zero extra npm dependencies):
+```bash
+npm run record-trailer     # standard 1080p30 MP4 + stereo audio
+npm run record-trailer:4k  # 4K (3840×2160) supersampled vector render Lanczos-downscaled to 1080p
+# optional flags:
+node scripts/record-trailer.mjs --width 1280 --height 720 --fps 30 --scene 08_kessler_100_cascade --out captures/trailer/preview.mp4
+```
+Outputs `captures/trailer/debrisgame_trailer.mp4` and a 5×5 visual overview sheet at `captures/trailer/trailer_contact_sheet.jpg`.
+
+### Live Playthrough Capture (Windows + FFmpeg)
+To record a manual playthrough with periodic PNG screenshots:
 ```powershell
 .\scripts\capture-gameplay.ps1
 ```

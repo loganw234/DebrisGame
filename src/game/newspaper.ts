@@ -112,6 +112,26 @@ export function evaluateMissionNewspaper(
     return createVictoryNewspaper(state, snap);
   }
 
+  // 1b. Kessler Syndrome 100% Cascade Emergency Edition!
+  if (summary.kesslerCascadeTriggered) {
+    mark('kessler_100');
+    return {
+      id: `news_kessler100_${Date.now()}`,
+      editionNumber: ed,
+      missionNumber: summary.missionNumber,
+      dateLabel,
+      headline: 'SKY LOCKDOWN: KESSLER CASCADE HITS 100%',
+      subhead: 'Satellite operators confirm low orbit is now "mostly bolts and solar confetti."',
+      body: `Chain collisions pushed the global Kessler Index to 100% during Mission #${summary.missionNumber}, unleashing multi-shell shrapnel shockwaves. Emergency Whipple Armor and Point-Defense sweeps are advised until conjunction density drops back below critical levels.`,
+      quoteSpeaker: 'ORBITAL TRAFFIC CONTROL',
+      quoteText: 'Every ping on radar just turned into six pings. Please bring a thicker broom.',
+      tag: 'milestone',
+      snapshotDataUrl: snap,
+      snapshotCaption: cap ?? 'Chain fragmentation shockwaves recorded across active orbital bands.',
+      read: false,
+    };
+  }
+
   // 2. Moon Discovery Easter Egg!
   if (summary.moonDiscoveredNow && !seen.has('moon_discovered')) {
     mark('moon_discovered');

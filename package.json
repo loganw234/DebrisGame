@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "record-trailer": "node scripts/record-trailer.mjs",
+    "record-trailer:4k": "node scripts/record-trailer.mjs --supersample 2"
   },
   "dependencies": {
     "planck": "^1.4.2"

@@ -61,6 +61,7 @@ export class FlightView {
   private mouseDownRight = false;
   private mouseScreenX = 0;
   private mouseScreenY = 0;
+  private scriptedInputOverride: Partial<FlightInput> | null = null;
 
   // Cached HUD DOM refs
   private elAlt!: HTMLElement;
@@ -331,11 +332,29 @@ export class FlightView {
     return (Math.min(rect.width, rect.height) * 0.45) / maxR;
   }
 
-  private setCameraMode(mode: 'close' | 'sweep' | 'map'): void {
+  public getSimulation(): FlightSimulation {
+    return this.sim;
+  }
+
+  public setScriptedInput(override: Partial<FlightInput> | null): void {
+    this.scriptedInputOverride = override;
+  }
+
+  public setZoomTarget(ppm: number, immediate = false): void {
+    this.targetPxPerMeter = ppm;
+    if (immediate) this.pxPerMeter = ppm;
+  }
+
+  public setCameraMode(mode: 'close' | 'sweep' | 'map'): void {
     this.camMode = mode;
     if (mode === 'close') this.targetPxPerMeter = 20;
     else if (mode === 'sweep') this.targetPxPerMeter = 8.5;
     else this.targetPxPerMeter = this.getMapZoomPxPerMeter();
+  }
+
+  public presentSummaryDebrief(summary: MissionSummary): void {
+    this.debriefShown = true;
+    this.showDebrief(summary);
   }
 
   private cycleTimeWarp(): void {
@@ -689,6 +708,7 @@ export class FlightView {
         slowMode: slowActive,
         aimWorldX: aim.x,
         aimWorldY: aim.y,
+        ...(this.scriptedInputOverride ?? {}),
       };
 
       this.sim.step(dt, input);
@@ -2015,6 +2035,51 @@ export class FlightView {
       ctx.stroke();
     }
 
+    // 9b. Kessler 100% Cascade & Fragmentation Expanding Shockwaves (visible up close AND on Orbital Map!)
+    if (this.sim.kesslerShockwaves.length > 0) {
+      ctx.save();
+      for (const sw of this.sim.kesslerShockwaves) {
+        const swX = toSX(sw.x);
+        const swY = toSY(sw.y);
+        const radPx = Math.max(4, sw.r * ppm);
+        ctx.strokeStyle = sw.color;
+        ctx.globalAlpha = sw.alpha * 0.88;
+        ctx.lineWidth = radPx > 40 ? 2.6 : 1.8;
+        ctx.beginPath();
+        ctx.arc(swX, swY, radPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = sw.alpha * 0.16;
+        ctx.fillStyle = sw.color;
+        ctx.beginPath();
+        ctx.arc(swX, swY, radPx * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Kessler 100% Red-Alert Top Banner
+    if (this.sim.kesslerCascadeActive) {
+      ctx.save();
+      const pulse = acc.reducedMotion ? 0.9 : 0.72 + 0.28 * Math.sin(this.animSec * 12);
+      const alertTxt = `☢ KESSLER CASCADE ${Math.round(this.sim.liveKesslerIndex)}% · CHAIN FRAGMENTATION IN PROGRESS!`;
+      ctx.font = 'bold 12px "Cascadia Code", monospace';
+      const bw = Math.min(w - 32, ctx.measureText(alertTxt).width + 36);
+      const bx = (w - bw) * 0.5;
+      const by = 14;
+      ctx.fillStyle = `rgba(92, 14, 24, ${(0.88 * pulse).toFixed(2)})`;
+      ctx.strokeStyle = '#ff5c6c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, 30, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffd5d9';
+      ctx.textAlign = 'center';
+      ctx.fillText(alertTxt, w * 0.5, by + 19);
+      ctx.textAlign = 'left';
+      ctx.restore();
+    }
+
     // 10. Impact Slow-Mo Cam Schematic Highlight & Shockwave Overlay
     const impWorldNow = this.sim.getImpactFocusWorldPos();
     if (this.sim.impactFocus && impWorldNow) {
@@ -2642,6 +2707,15 @@ export class FlightView {
         ctx.lineTo(jx - 4, jy + 4);
         ctx.stroke();
       }
+    }
+
+    // Highlight Kessler Cascade shockwaves on Orbit Radar!
+    for (const sw of this.sim.kesslerShockwaves) {
+      ctx.strokeStyle = `rgba(255, 92, 108, ${(sw.alpha * 0.95).toFixed(2)})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(cx + sw.x * s, cy - sw.y * s, Math.max(2.5, sw.r * s), 0, Math.PI * 2);
+      ctx.stroke();
     }
 
     // Craft dot

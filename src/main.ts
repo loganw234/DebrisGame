@@ -50,6 +50,7 @@ import {
   showVictoryFinaleModal,
 } from './ui/newspaperView';
 import { TechTreeView } from './ui/techTreeView';
+import { TrailerDirector } from './ui/trailerDirector';
 
 const IS_FRESH_CAPTURE =
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1';
@@ -715,6 +716,15 @@ class DebrisGameApp {
         onWatchIntro: () => {
           this.playOpeningIncident();
         },
+        onWatchTrailer: () => {
+          if (this.activeView?.destroy) this.activeView.destroy();
+          this.activeView = null;
+          const director = new TrailerDirector(this.root, false, () => {
+            this.renderAppShell();
+            this.mountScreen('menu');
+          });
+          this.activeView = director;
+        },
       });
     } else if (next === 'builder') {
       this.activeView = new BuilderView(this.stageEl, this.state, {
@@ -888,17 +898,19 @@ class DebrisGameApp {
       s.debrisEjected;
     this.state.totalDebrisCleared += clearedNow;
 
-    // Kessler index moves up on collisions/stranded wrecks and down as you clean!
-    this.state.kesslerIndex = Math.max(
-      0,
-      Math.min(
-        100,
-        this.state.kesslerIndex +
-          s.kesslerEvents * 6 +
-          (s.playerDebrisCreated ? 5 : 0) -
-          clearedNow * 0.25
-      )
-    );
+    // Kessler index moves up on collisions/stranded wrecks (or 100% cascade) and down as you clean!
+    this.state.kesslerIndex = s.kesslerCascadeTriggered
+      ? 100
+      : Math.max(
+          0,
+          Math.min(
+            100,
+            this.state.kesslerIndex +
+              s.kesslerEvents * 6 +
+              (s.playerDebrisCreated ? 5 : 0) -
+              clearedNow * 0.25
+          )
+        );
 
     // Advance launch-based contract countdowns (zero wall-clock expiry, zero penalty on rotation!)
     advanceContractLaunches(this.state);
@@ -1164,4 +1176,14 @@ class DebrisGameApp {
   }
 }
 
-new DebrisGameApp(document.getElementById('app')!);
+const appRoot = document.getElementById('app')!;
+const bootParams = new URLSearchParams(window.location.search);
+if (bootParams.get('trailer') === '1') {
+  preloadAllSprites();
+  new TrailerDirector(appRoot, bootParams.get('record') === '1', () => {
+    window.history.replaceState({}, '', window.location.pathname);
+    new DebrisGameApp(appRoot);
+  });
+} else {
+  new DebrisGameApp(appRoot);
+}

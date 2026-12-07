@@ -21,6 +21,7 @@ export interface MenuViewCallbacks {
   onNewCampaign: () => void;
   onOpenSettings: () => void;
   onWatchIntro: () => void;
+  onWatchTrailer?: () => void;
 }
 
 interface IdleDustParticle {
@@ -245,6 +246,15 @@ export class MenuView {
                   <span>Opening Incident</span>
                 </button>
                 ${
+                  this.callbacks.onWatchTrailer
+                    ? `
+                      <button class="btn menu-action-btn" id="menu-btn-trailer">
+                        <span>🎬 Watch Trailer</span>
+                      </button>
+                    `
+                    : ''
+                }
+                ${
                   hasProgress
                     ? `
                       <button class="btn amber menu-action-btn" id="menu-btn-new">
@@ -281,6 +291,9 @@ export class MenuView {
     });
     this.root.querySelector('#menu-btn-intro')?.addEventListener('click', () => {
       this.callbacks.onWatchIntro();
+    });
+    this.root.querySelector('#menu-btn-trailer')?.addEventListener('click', () => {
+      this.callbacks.onWatchTrailer?.();
     });
     this.root.querySelector('#menu-btn-new')?.addEventListener('click', () => {
       if (

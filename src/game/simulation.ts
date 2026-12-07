@@ -241,6 +241,15 @@ export interface SparkParticle {
   size: number;
 }
 
+export interface KesslerShockwave {
+  x: number; // world meters
+  y: number;
+  r: number;
+  maxR: number;
+  alpha: number;
+  color: string;
+}
+
 export interface ImpactFocus {
   localX: number; // craft-local meters so zoom locks smoothly onto the exact hit/shear spot!
   localY: number;
@@ -428,6 +437,13 @@ export class FlightSimulation {
   public catalogDeorbited: CatalogEntry[] = [];
   public catalogExited: CatalogEntry[] = [];
   public kesslerEvents = 0;
+  public liveKesslerIndex = 0;
+  public kesslerCascadeActive = false;
+  public kesslerCascadeTriggered = false;
+  public kesslerShockwaves: KesslerShockwave[] = [];
+  private kesslerCascadeWavesLeft = 0;
+  private kesslerCascadeWaveTimer = 0;
+  private kesslerCascadeTailSec = 0;
   public liveBountyEarned = 0;
 
   // Target lock, conjunction alert, Moon discovery, impact shake & ring cleanup telemetry
@@ -483,6 +499,7 @@ export class FlightSimulation {
     this.sasEnabled = isGuidedTutorial ? true : this.acc.defaultSas;
     this.autoDefenseEnabled = isGuidedTutorial ? true : this.acc.defaultAutoDefense;
     this.missionNumber = state.missionCount + 1;
+    this.liveKesslerIndex = Math.max(0, Math.min(100, state.kesslerIndex ?? 12));
 
     const stats = computeCraftStats(this.blueprint, this.scaleCfg, state.unlockedTechIds);
     this.launchCostPaid = stats.totalCost;
@@ -3203,7 +3220,7 @@ export class FlightSimulation {
       this.shiftFloatingOrigin(localPos.x, localPos.y);
     }
 
-    // 14. Update sparks & Kessler background checks
+    // 14. Update sparks, Kessler 100% Cascade shockwaves & background checks
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const sp = this.sparks[i];
       sp.x += sp.vx * dt;
@@ -3211,6 +3228,8 @@ export class FlightSimulation {
       sp.life -= dt;
       if (sp.life <= 0) this.sparks.splice(i, 1);
     }
+
+    this.updateKesslerCascade(dt, craftPos);
 
     this.kesslerTimer += dt;
     if (this.kesslerTimer >= 1.5) {
@@ -4733,9 +4752,13 @@ export class FlightSimulation {
       sfx.playMetalClank(dmg.damage > 28);
       this.spawnSparkBurst(dmg.hitWorldX, dmg.hitWorldY, '#ff5c6c', 8);
 
-      // High-energy collision with a heavy object can also fragment it!
-      if (dmg.relSpeed > 42 && (dmg.debris.tier === 'catalog' || dmg.debris.tier === 'player')) {
-        this.fragmentDebris(dmg.debris, 5, 'high-speed impact');
+      // High-energy collision with a heavy object visibly shatters & disperses it into flying fragments!
+      if (
+        dmg.relSpeed > 32 &&
+        (dmg.debris.tier === 'catalog' || dmg.debris.tier === 'player' || dmg.debris.tier === 'medium')
+      ) {
+        const shards = dmg.debris.tier === 'medium' ? 6 : 9;
+        this.fragmentDebris(dmg.debris, shards, 'high-speed head-on impact');
       }
 
       if (dmg.meta.hp <= 0) {
@@ -5065,38 +5088,133 @@ export class FlightSimulation {
     return rPerigee - this.scaleCfg.planetRadius;
   }
 
-  private fragmentDebris(target: LiveDebris, shards: number, reason: string): void {
+  /**
+   * Triggers a real runaway Kessler Syndrome 100% Cascade Event:
+   * Multi-wave chained orbital fragmentations across shells with expanding shockwave rings & shrapnel clouds!
+   */
+  public triggerKesslerCascadeEvent(): void {
+    if (this.kesslerCascadeTriggered) return;
+    this.liveKesslerIndex = 100;
+    this.kesslerCascadeTriggered = true;
+    this.kesslerCascadeActive = true;
+    this.kesslerCascadeWavesLeft = 5;
+    this.kesslerCascadeWaveTimer = 0;
+    this.kesslerCascadeTailSec = 3.2;
+    this.shakeIntensity = Math.min(14, this.shakeIntensity + 8);
+    sfx.playAlertBeep();
+    sfx.playMetalClank(true);
+    this.pushAudioCue('☢', 'KESSLER CASCADE 100% — CHAIN FRAGMENTATION!', 'bad');
+    this.pushToast(
+      '☢ KESSLER SYNDROME 100%! Runaway orbital chain fragmentation sweeping across active shells!',
+      'bad'
+    );
+  }
+
+  private updateKesslerCascade(dt: number, craftPos: { x: number; y: number }): void {
+    for (let i = this.kesslerShockwaves.length - 1; i >= 0; i--) {
+      const sw = this.kesslerShockwaves[i];
+      sw.r += dt * Math.max(26, sw.maxR * 1.15);
+      sw.alpha = Math.max(0, 1 - sw.r / Math.max(1, sw.maxR));
+      if (sw.r >= sw.maxR) {
+        this.kesslerShockwaves.splice(i, 1);
+      }
+    }
+
+    if (!this.kesslerCascadeActive) return;
+
+    if (this.kesslerCascadeWavesLeft > 0) {
+      this.kesslerCascadeWaveTimer -= dt;
+      if (this.kesslerCascadeWaveTimer <= 0) {
+        this.kesslerCascadeWaveTimer = 0.62;
+        this.kesslerCascadeWavesLeft -= 1;
+
+        const candidates = this.debris.filter(
+          (d) =>
+            !d.removed &&
+            (d.tier === 'catalog' || d.tier === 'medium' || d.tier === 'player') &&
+            d.catalog?.catalogId !== 'EDU-0002'
+        );
+        // Sort so wave 1 hits near the camera, while subsequent waves ripple globally across the planet!
+        const globalSpread = this.kesslerCascadeWavesLeft < 4;
+        candidates.sort((a, b) => {
+          const da = Math.hypot(a.x - craftPos.x, a.y - craftPos.y);
+          const db = Math.hypot(b.x - craftPos.x, b.y - craftPos.y);
+          return globalSpread ? Math.abs(da - 420) - Math.abs(db - 420) : da - db;
+        });
+
+        const waveTargets = candidates.slice(0, 3);
+        for (const t of waveTargets) {
+          this.fragmentDebris(t, 7, 'Kessler 100% chain cascade', true);
+          this.kesslerShockwaves.push({
+            x: t.x,
+            y: t.y,
+            r: 4,
+            maxR: Math.max(240, this.scaleCfg.planetRadius * 0.22),
+            alpha: 0.95,
+            color: '#ff5c6c',
+          });
+        }
+        if (waveTargets.length > 0) {
+          this.shakeIntensity = Math.min(12, this.shakeIntensity + 4.5);
+          sfx.playMetalClank(true);
+        }
+      }
+    } else {
+      this.kesslerCascadeTailSec -= dt;
+      if (this.kesslerCascadeTailSec <= 0 && this.kesslerShockwaves.length === 0) {
+        this.kesslerCascadeActive = false;
+      }
+    }
+  }
+
+  private fragmentDebris(target: LiveDebris, shards: number, reason: string, fromCascade = false): void {
     if (target.removed) return;
     target.removed = true;
     this.kesslerEvents += 1;
+    this.liveKesslerIndex = Math.min(100, this.liveKesslerIndex + (fromCascade ? 2 : 7));
     if (target.tier === 'player') {
       this.removedDebrisIds.add(target.id);
     }
-    this.pushToast(
-      `KESSLER EVENT: ${target.catalog?.catalogId ?? target.material} fragmented (${reason}) into ${shards} shards!`,
-      'bad'
-    );
+    this.spawnSparkBurst(target.x, target.y, '#ff7a5c', 18);
+    this.kesslerShockwaves.push({
+      x: target.x,
+      y: target.y,
+      r: 2,
+      maxR: 36,
+      alpha: 0.95,
+      color: '#ff9b54',
+    });
+    if (!fromCascade) {
+      this.pushToast(
+        `KESSLER EVENT: ${target.catalog?.catalogId ?? target.material} fragmented (${reason}) into ${shards} shards!`,
+        'bad'
+      );
+    }
+    const shardPalette = ['#ff5c6c', '#ff9b54', '#ffd166', '#dce8f4'];
     for (let i = 0; i < shards; i++) {
-      const ang = (i / shards) * Math.PI * 2 + Math.random() * 0.5;
-      const kick = 8 + Math.random() * 18;
+      const ang = (i / shards) * Math.PI * 2 + Math.random() * 0.45;
+      const kick = 10 + Math.random() * 24;
       this.debris.push({
         id: `kess_${Date.now()}_${i}_${Math.random()}`,
         tier: 'small',
         shellId: target.shellId,
-        x: target.x + Math.cos(ang) * 2.2,
-        y: target.y + Math.sin(ang) * 2.2,
+        x: target.x + Math.cos(ang) * 2.0,
+        y: target.y + Math.sin(ang) * 2.0,
         vx: target.vx + Math.cos(ang) * kick,
         vy: target.vy + Math.sin(ang) * kick,
         angle: Math.random() * Math.PI * 2,
-        omega: (Math.random() - 0.5) * 8,
+        omega: (Math.random() - 0.5) * 9,
         mass: Math.max(1.2, Math.min(8, target.mass / (shards * 2))),
         radius: 0.34,
         material: 'Kessler shrapnel',
-        color: '#ff5c6c',
+        color: shardPalette[i % shardPalette.length],
         body: null,
         ejectedCreditGiven: false,
         removed: false,
       });
+    }
+    if (!fromCascade && this.liveKesslerIndex >= 100 && !this.kesslerCascadeTriggered) {
+      this.triggerKesslerCascadeEvent();
     }
   }
 
@@ -5565,6 +5683,7 @@ export class FlightSimulation {
       researchEarned,
       playerDebrisCreated,
       kesslerEvents: this.kesslerEvents,
+      kesslerCascadeTriggered: this.kesslerCascadeTriggered,
       eligibleForAutomation,
       blueprintName: this.blueprint.name,
       targetShellId: targetShell,

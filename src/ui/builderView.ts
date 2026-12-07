@@ -392,6 +392,24 @@ export class BuilderView {
     this.callbacks.onChange();
   }
 
+  public triggerShakeTest(): void {
+    this.startShakeTest();
+  }
+
+  public setStressOverlay(enabled: boolean): void {
+    this.showStressOverlay = enabled;
+    this.renderToolbar();
+  }
+
+  public refreshFromState(): void {
+    this.stressDirty = true;
+    this.lastShakeResult = null;
+    this.shakeTest = null;
+    this.renderToolbar();
+    this.renderLeftSidebar();
+    this.renderRightSidebar();
+  }
+
   private startShakeTest(): void {
     const bp = this.state.currentBlueprint;
     if (bp.parts.length === 0) return;
