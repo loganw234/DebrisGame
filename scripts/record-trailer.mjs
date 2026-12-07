@@ -488,6 +488,20 @@ function writeProceduralTrailerAudioWav(wavPath, durationSec, cues) {
   fs.writeFileSync(wavPath, buf);
 }
 
+function readJpegDimensions(buf) {
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) break;
+    const marker = buf[i + 1];
+    const len = buf.readUInt16BE(i + 2);
+    if (marker === 0xc0 || marker === 0xc2) {
+      return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const outDir = path.dirname(opts.out);
@@ -547,6 +561,7 @@ async function main() {
         '--hide-scrollbars',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
+        `--force-device-scale-factor=${opts.supersample}`,
         `--remote-debugging-port=${cdpPort}`,
         `--window-size=${opts.width},${opts.height}`,
         `--user-data-dir=${userDataDir}`,
@@ -638,10 +653,16 @@ async function main() {
       const val = stepRes?.result?.value || {};
       const shot = await cdp.send('Page.captureScreenshot', {
         format: 'jpeg',
-        quality: opts.quality,
-        optimizeForSpeed: true,
+        quality: opts.supersample > 1 ? Math.max(95, opts.quality) : opts.quality,
+        optimizeForSpeed: opts.supersample === 1,
       });
       const jpegBuf = Buffer.from(shot.data, 'base64');
+      if (frame === 0) {
+        const dim = readJpegDimensions(jpegBuf);
+        if (dim) {
+          console.log(`      Verified raw capture buffer: ${dim.width}x${dim.height} px`);
+        }
+      }
 
       if (!ffProc.stdin.write(jpegBuf)) {
         await new Promise((r) => ffProc.stdin.once('drain', r));
