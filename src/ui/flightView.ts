@@ -1,3 +1,8 @@
+import {
+  applyAccessibilityDocumentAttrs,
+  getAccessibility,
+  getColorblindPalette,
+} from '../game/accessibility';
 import { sfx } from '../game/audio';
 import { getMoonWorldPos, SURFACE_ZONES } from '../game/config';
 import { PARTS } from '../game/parts';
@@ -80,6 +85,8 @@ export class FlightView {
   private elGuidanceBtn!: HTMLButtonElement;
   private elSasBtn!: HTMLButtonElement;
   private elPdBtn!: HTMLButtonElement;
+  private elAutoGrabBtn!: HTMLButtonElement;
+  private elHudModeBtn!: HTMLButtonElement;
   private elClampBtn!: HTMLButtonElement;
   private elSailBtn!: HTMLButtonElement;
   private elNetBtn!: HTMLButtonElement;
@@ -137,18 +144,27 @@ export class FlightView {
   private renderShell(): void {
     const isAdv = this.sim.blueprint.advancedStaging;
     const guided = this.guidedFlightMode;
+    const acc = getAccessibility(this.state);
+    const simple = guided || acc.simpleHud;
     this.root.innerHTML = `
       <div class="canvas-pane" style="width:100%;height:100%;">
         <canvas id="flight-canvas"></canvas>
         <div class="hud-layer">
           <div class="hud-row">
-            <div class="hud-box" style="width:272px;">
+            <div class="hud-box" style="width:${simple ? '238px' : '272px'};" id="hud-telemetry-box">
               <div class="section-title" style="margin-bottom:6px;">
                 <span>FLIGHT TELEMETRY</span>
-                <span id="hud-shell" class="badge cyan">PAD</span>
+                <div style="display:flex;align-items:center;gap:5px;">
+                  ${
+                    !guided
+                      ? `<button class="btn" id="btn-hud-mode" style="padding:1px 6px;font-size:9.5px;" title="Toggle Simple / Full Flight HUD">${acc.simpleHud ? 'Full HUD' : 'Simple HUD'}</button>`
+                      : ''
+                  }
+                  <span id="hud-shell" class="badge cyan">PAD</span>
+                </div>
               </div>
               <div class="flight-instrument-row">
-                <div class="attitude-dial" id="hud-attitude-svg" title="Attitude & Horizon Indicator (Green = Prograde, Amber = Retrograde)"></div>
+                <div class="attitude-dial" id="hud-attitude-svg" style="${acc.simpleHud && !guided ? 'display:none;' : ''}" title="Attitude & Horizon Indicator (Prograde / Retrograde)"></div>
                 <div class="throttle-col" title="Engine Throttle">
                   <div class="throttle-track"><div class="throttle-fill" id="hud-thr-fill" style="height:0%;"></div></div>
                   <span class="mono muted" id="hud-thr-pct" style="font-size:9px;">0%</span>
@@ -162,7 +178,7 @@ export class FlightView {
                   <span class="v val-green" id="hud-hull-txt">100%</span>
                 </div>
               </div>
-              <div style="margin-bottom:8px;${guided ? 'display:none;' : ''}" id="hud-speed-env-wrap">
+              <div style="margin-bottom:8px;${simple ? 'display:none;' : ''}" id="hud-speed-env-wrap">
                 <div class="field-label" style="margin-bottom:3px;">
                   <span>Speed Envelope</span>
                   <span id="hud-speed-status" class="val-green">SURFACE</span>
@@ -176,7 +192,7 @@ export class FlightView {
                 <div class="field-label"><span>Propellant</span><span id="hud-fuel-txt">0 / 0 kg</span></div>
                 <div class="bar-track"><div class="bar-fill" id="hud-fuel-bar"></div></div>
               </div>
-              <div class="field" style="margin-bottom:6px;${guided ? 'display:none;' : ''}" id="hud-ammo-wrap">
+              <div class="field" style="margin-bottom:6px;${simple ? 'display:none;' : ''}" id="hud-ammo-wrap">
                 <div class="field-label"><span>PD Cannon Ammo</span><span id="hud-ammo-txt">0 / 0</span></div>
                 <div class="bar-track"><div class="bar-fill amber" id="hud-ammo-bar"></div></div>
               </div>
@@ -202,8 +218,8 @@ export class FlightView {
           </div>
 
           <div class="hud-row bottom">
-            <div class="hud-box" style="width:265px;">
-              <div class="section-title" style="margin-bottom:5px;">HAUL &amp; LANDING PREDICTION</div>
+            <div class="hud-box" style="width:${simple ? '238px' : '265px'};" id="hud-haul-box">
+              <div class="section-title" style="margin-bottom:5px;">${simple ? 'SALVAGE &amp; LANDING' : 'HAUL &amp; LANDING PREDICTION'}</div>
               <div class="kv-grid" id="hud-haul"></div>
               <div class="divider" style="margin:6px 0;"></div>
               <div class="kv-grid">
@@ -212,7 +228,7 @@ export class FlightView {
               </div>
             </div>
 
-            <div class="hud-box" style="min-width:${guided ? '320px' : '358px'};">
+            <div class="hud-box" style="min-width:${simple ? '320px' : '372px'};" id="hud-controls-box">
               <div id="hud-autolaunch-banner" style="margin-bottom:7px;">
                 <button class="btn success" id="btn-auto-launch" style="width:100%;padding:9px;font-size:12.5px;">
                   ${guided ? '▶ AUTO-LAUNCH &amp; FLY FIRST ORBIT [G]' : '▶ AUTO-LAUNCH &amp; TRACK LINE [G]'}
@@ -220,14 +236,15 @@ export class FlightView {
               </div>
               <div class="btn-row" style="margin-bottom:6px;align-items:center;">
                 <button class="btn primary" id="btn-guidance">Guidance: ON [G]</button>
-                <button class="btn primary" id="btn-sas" style="${guided ? 'display:none;' : ''}">SAS: ON [F]</button>
-                <button class="btn primary" id="btn-pd" style="${guided ? 'display:none;' : ''}">Auto-PD: ON [C]</button>
+                <button class="btn primary" id="btn-autograb" style="display:none;" title="Toggle Auto-Grab for Harpoon &amp; Magnet [U]">Auto-Grab: ON [U]</button>
+                <button class="btn primary" id="btn-sas" style="${simple ? 'display:none;' : ''}">SAS: ON [F]</button>
+                <button class="btn primary" id="btn-pd" style="${simple ? 'display:none;' : ''}">Auto-PD: ON [C]</button>
                 <span class="badge cyan" id="hud-guidance-badge">PAD</span>
               </div>
               <div class="btn-row" style="margin-bottom:6px;">
-                <button class="btn" id="btn-cam-close" style="${guided ? 'display:none;' : ''}">1: Close</button>
-                <button class="btn" id="btn-cam-sweep" style="${guided ? 'display:none;' : ''}">2: Sweep</button>
-                <button class="btn" id="btn-cam-map">${guided ? 'Map View [M]' : '3: Map [M]'}</button>
+                <button class="btn" id="btn-cam-close" style="${simple ? 'display:none;' : ''}">1: Close</button>
+                <button class="btn" id="btn-cam-sweep" style="${simple ? 'display:none;' : ''}">2: Sweep</button>
+                <button class="btn" id="btn-cam-map">${simple ? 'Map [M]' : '3: Map [M]'}</button>
                 <button class="btn" id="btn-target" style="${guided ? 'display:none;' : ''}" title="Cycle Target Lock [T] (or click tracked object on Map)">${UI_ICONS.target}<span>Target [T]</span></button>
                 <button class="btn" id="btn-pause" title="Toggle Tactical Pause [Space]">⏸ Pause [Space]</button>
                 <button class="btn" id="btn-warp" title="Cycle Time Warp [.] · Hold [Shift] for 0.25× Slow-Mo">Warp <span id="hud-warp">1x</span></button>
@@ -242,9 +259,9 @@ export class FlightView {
               </div>
               <div class="controls-hint" id="hud-controls-hint">
                 ${
-                  guided
-                    ? `<span class="kbd">G</span> Autopilot · <span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">.</span> Warp · <span class="kbd">M</span> Map`
-                    : `<span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">G</span> Guide · <span class="kbd">W/S/A/D</span> Manual · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail · <span class="kbd">.</span> Warp`
+                  simple
+                    ? `<span class="kbd">G</span> Autopilot · <span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">U</span> Auto-Grab · <span class="kbd">.</span> Warp`
+                    : `<span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">G</span> Guide · <span class="kbd">U</span> Auto-Grab · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail`
                 }
               </div>
             </div>
@@ -280,6 +297,8 @@ export class FlightView {
     this.elGuidanceBtn = this.root.querySelector('#btn-guidance') as HTMLButtonElement;
     this.elSasBtn = this.root.querySelector('#btn-sas') as HTMLButtonElement;
     this.elPdBtn = this.root.querySelector('#btn-pd') as HTMLButtonElement;
+    this.elAutoGrabBtn = this.root.querySelector('#btn-autograb') as HTMLButtonElement;
+    this.elHudModeBtn = this.root.querySelector('#btn-hud-mode') as HTMLButtonElement;
     this.elClampBtn = this.root.querySelector('#btn-clamps') as HTMLButtonElement;
     this.elSailBtn = this.root.querySelector('#btn-sail') as HTMLButtonElement;
     this.elNetBtn = this.root.querySelector('#btn-net') as HTMLButtonElement;
@@ -349,6 +368,7 @@ export class FlightView {
     else if (k === 'g') this.sim.toggleGuidance();
     else if (k === 'f') this.sim.toggleSas();
     else if (k === 'c') this.sim.toggleAutoDefense();
+    else if (k === 'u') this.sim.toggleAutoGrab();
     else if (k === 'j') this.sim.releaseMagClamps();
     else if (k === 'v') this.sim.deployDragSail();
     else if (k === 'n') this.sim.deployCaptureNet();
@@ -427,6 +447,8 @@ export class FlightView {
     this.elGuidanceBtn.addEventListener('click', () => this.sim.toggleGuidance());
     this.elSasBtn.addEventListener('click', () => this.sim.toggleSas());
     this.elPdBtn.addEventListener('click', () => this.sim.toggleAutoDefense());
+    this.elAutoGrabBtn.addEventListener('click', () => this.sim.toggleAutoGrab());
+    this.elHudModeBtn?.addEventListener('click', () => this.toggleSimpleHudInFlight());
     this.elClampBtn.addEventListener('click', () => this.sim.releaseMagClamps());
     this.elSailBtn.addEventListener('click', () => this.sim.deployDragSail());
     this.elNetBtn.addEventListener('click', () => this.sim.deployCaptureNet());
@@ -442,6 +464,38 @@ export class FlightView {
     this.elStageBtn.addEventListener('click', () => this.sim.triggerNextStage());
     this.root.querySelector('#btn-abort')!.addEventListener('click', () => this.sim.abortAndFinish());
     this.root.querySelector('#btn-show-full-hud')?.addEventListener('click', () => this.revealFullHud());
+  }
+
+  private toggleSimpleHudInFlight(): void {
+    const acc = getAccessibility(this.state);
+    acc.simpleHud = !acc.simpleHud;
+    this.state.accessibility = acc;
+    applyAccessibilityDocumentAttrs(acc);
+    const simple = this.guidedFlightMode || acc.simpleHud;
+    const toggleSel = (sel: string, show: boolean) => {
+      const n = this.root.querySelector(sel) as HTMLElement | null;
+      if (n) n.style.display = show ? '' : 'none';
+    };
+    toggleSel('#hud-attitude-svg', !acc.simpleHud || this.guidedFlightMode);
+    toggleSel('#hud-speed-env-wrap', !simple);
+    toggleSel('#hud-ammo-wrap', !simple);
+    toggleSel('#btn-sas', !simple);
+    toggleSel('#btn-pd', !simple);
+    toggleSel('#btn-cam-close', !simple);
+    toggleSel('#btn-cam-sweep', !simple);
+    const tBox = this.root.querySelector('#hud-telemetry-box') as HTMLElement | null;
+    if (tBox) tBox.style.width = simple ? '238px' : '272px';
+    const hBox = this.root.querySelector('#hud-haul-box') as HTMLElement | null;
+    if (hBox) hBox.style.width = simple ? '238px' : '265px';
+    if (this.elHudModeBtn) {
+      this.elHudModeBtn.textContent = acc.simpleHud ? 'Full HUD' : 'Simple HUD';
+    }
+    const hint = this.root.querySelector('#hud-controls-hint');
+    if (hint) {
+      hint.innerHTML = simple
+        ? '<span class="kbd">G</span> Autopilot · <span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">U</span> Auto-Grab · <span class="kbd">.</span> Warp'
+        : '<span class="kbd">Space</span> Pause · <span class="kbd">Shift</span> 0.25× Slow · <span class="kbd">G</span> Guide · <span class="kbd">U</span> Auto-Grab · <span class="kbd">RMB/E</span> Grabber · <span class="kbd">N</span> Net · <span class="kbd">V</span> Sail';
+    }
   }
 
   private revealFullHud(): void {
@@ -590,13 +644,15 @@ export class FlightView {
       this.lastTs = now;
       this.animSec += dt;
 
-      // Smooth exponential zoom (zooms right into damage site during Impact Slow-Mo Cam!)
-      const desiredZoom = this.sim.impactFocus
-        ? this.sim.impactFocus.severity === 'shear'
-          ? 34
-          : 30
-        : this.targetPxPerMeter;
-      const zoomLerp = this.sim.impactFocus ? 12 : 8;
+      // Smooth exponential zoom (zooms right into damage site during Impact Slow-Mo Cam unless Reduced Motion is ON!)
+      const accNow = getAccessibility(this.state);
+      const desiredZoom =
+        this.sim.impactFocus && !accNow.reducedMotion
+          ? this.sim.impactFocus.severity === 'shear'
+            ? 34
+            : 30
+          : this.targetPxPerMeter;
+      const zoomLerp = this.sim.impactFocus && !accNow.reducedMotion ? 12 : 8;
       this.pxPerMeter += (desiredZoom - this.pxPerMeter) * Math.min(1, dt * zoomLerp);
 
       const aim = this.screenToWorld(this.mouseScreenX, this.mouseScreenY);
@@ -759,27 +815,54 @@ export class FlightView {
       this.elThermalWrap.style.display = 'none';
     }
 
+    const acc = getAccessibility(this.state);
+    const simple = this.guidedFlightMode || acc.simpleHud;
     const clampCap = this.sim.getTotalMagClampCapacity();
     const clampedMass = this.sim.clampedObjects.reduce((s, c) => s + c.mass, 0);
-    this.elHaul.innerHTML = `
-      <span class="k">Dust Swept (Cork/Gel)</span>
-      <span class="v val-amber">${this.sim.dustCaptured} gr (~$${Math.round(this.sim.dustSalvageValue)})</span>
-      <span class="k">Active Capture Span</span>
-      <span class="v val-cyan">${this.sim.effectiveCaptureSpan.toFixed(1)} m</span>
-      ${
-        clampCap > 0
-          ? `<span class="k">Mag-Locked Cargo</span><span class="v val-violet">${this.sim.clampedObjects.length} / ${clampCap} (+${Math.round(clampedMass)} kg)</span>`
-          : ''
-      }
-      <span class="k">Fragments Embedded</span>
-      <span class="v val-amber">${this.sim.microCaptured + this.sim.smallCaptured} pcs</span>
-      <span class="k">Vaporized / Ejected</span>
-      <span class="v val-green">${this.sim.debrisVaporized} / ${this.sim.debrisEjected}</span>
-      <span class="k">Live Bounties</span>
-      <span class="v val-green">+$${Math.round(this.sim.liveBountyEarned)}</span>
-      <span class="k">Guideline Offset</span>
-      <span class="v ${this.sim.guidelineOffsetMeters > 60 ? 'val-amber' : 'val-cyan'}">${Math.round(this.sim.guidelineOffsetMeters)} m</span>
-    `;
+    const totalSalvageEst = Math.round(this.sim.dustSalvageValue + this.sim.winchSalvageValue);
+
+    if (simple) {
+      this.elHaul.innerHTML = `
+        <span class="k">Salvage Collected</span>
+        <span class="v val-amber">${this.sim.dustCaptured + this.sim.microCaptured + this.sim.smallCaptured} pcs (~$${totalSalvageEst})</span>
+        ${
+          clampCap > 0
+            ? `<span class="k">Clamped Relics</span><span class="v val-violet">${this.sim.clampedObjects.length} / ${clampCap}</span>`
+            : ''
+        }
+        <span class="k">Live Bounties</span>
+        <span class="v val-green">+$${Math.round(this.sim.liveBountyEarned)}</span>
+      `;
+    } else {
+      this.elHaul.innerHTML = `
+        <span class="k">Dust Swept (Cork/Gel)</span>
+        <span class="v val-amber">${this.sim.dustCaptured} gr (~$${Math.round(this.sim.dustSalvageValue)})</span>
+        <span class="k">Active Capture Span</span>
+        <span class="v val-cyan">${this.sim.effectiveCaptureSpan.toFixed(1)} m</span>
+        ${
+          clampCap > 0
+            ? `<span class="k">Mag-Locked Cargo</span><span class="v val-violet">${this.sim.clampedObjects.length} / ${clampCap} (+${Math.round(clampedMass)} kg)</span>`
+            : ''
+        }
+        <span class="k">Fragments / Winch</span>
+        <span class="v val-amber">${this.sim.microCaptured + this.sim.smallCaptured} pcs${this.sim.winchSecuredCount > 0 ? ` (${this.sim.winchSecuredCount} secured)` : ''}</span>
+        <span class="k">Vaporized / Ejected</span>
+        <span class="v val-green">${this.sim.debrisVaporized} / ${this.sim.debrisEjected}</span>
+        <span class="k">Live Bounties</span>
+        <span class="v val-green">+$${Math.round(this.sim.liveBountyEarned)}</span>
+        <span class="k">Guideline Offset</span>
+        <span class="v ${this.sim.guidelineOffsetMeters > 60 ? 'val-amber' : 'val-cyan'}">${Math.round(this.sim.guidelineOffsetMeters)} m</span>
+      `;
+    }
+
+    // Dynamic Auto-Grab button whenever a Cable Harpoon or Magnetic Tractor is mounted
+    if (this.sim.hasGrabberMounted() && !this.guidedFlightMode) {
+      this.elAutoGrabBtn.style.display = 'inline-flex';
+      this.elAutoGrabBtn.innerHTML = `${UI_ICONS.grapple}<span>Auto-Grab: ${this.sim.autoGrabEnabled ? 'ON' : 'OFF'} [U]</span>`;
+      this.elAutoGrabBtn.className = `btn ${this.sim.autoGrabEnabled ? 'primary' : ''}`;
+    } else {
+      this.elAutoGrabBtn.style.display = 'none';
+    }
 
     // Show Clamp & Drag-Sail controls dynamically when installed
     if (clampCap > 0) {
@@ -958,6 +1041,7 @@ export class FlightView {
     // Relative nose angle from local UP (positive = clockwise right on dial)
     const relNoseDeg = (-(craftAngle - upAngle) * 180) / Math.PI;
 
+    const pal = getColorblindPalette(getAccessibility(this.state).colorblindMode);
     const spd = Math.hypot(vel.x, vel.y);
     let proMarker = '';
     let retMarker = '';
@@ -968,8 +1052,8 @@ export class FlightView {
       const py = 37 - Math.cos(relProRad) * 26;
       const rx = 37 - Math.sin(relProRad) * 26;
       const ry = 37 + Math.cos(relProRad) * 26;
-      proMarker = `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.4" fill="#3ce396" stroke="#06131c" stroke-width="1"/>`;
-      retMarker = `<circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="3.2" fill="#f5b942" stroke="#06131c" stroke-width="1"/>`;
+      proMarker = `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.4" fill="${pal.good}" stroke="#06131c" stroke-width="1"/>`;
+      retMarker = `<circle cx="${rx.toFixed(1)}" cy="${ry.toFixed(1)}" r="3.2" fill="${pal.warn}" stroke="#06131c" stroke-width="1"/>`;
     }
 
     this.elAttitudeSvg.innerHTML = `
@@ -977,12 +1061,12 @@ export class FlightView {
         <!-- Sky / Ground horizon reference -->
         <path d="M5,37 A32,32 0 0,0 69,37 Z" fill="rgba(43,124,196,0.22)"/>
         <line x1="7" y1="37" x2="67" y2="37" stroke="#335c82" stroke-width="1.2" stroke-dasharray="3,2"/>
-        <line x1="37" y1="6" x2="37" y2="14" stroke="#38d9f5" stroke-width="1.3"/>
+        <line x1="37" y1="6" x2="37" y2="14" stroke="${pal.cyan}" stroke-width="1.3"/>
         ${proMarker}
         ${retMarker}
         <!-- Craft nose pointer -->
         <g transform="translate(37,37) rotate(${relNoseDeg.toFixed(1)})">
-          <polygon points="0,-22 6,10 0,5 -6,10" fill="rgba(56,217,245,0.28)" stroke="#38d9f5" stroke-width="1.6"/>
+          <polygon points="0,-22 6,10 0,5 -6,10" fill="rgba(56,217,245,0.28)" stroke="${pal.cyan}" stroke-width="1.6"/>
           <circle cx="0" cy="0" r="2.2" fill="#ffffff"/>
         </g>
       </svg>
@@ -996,9 +1080,12 @@ export class FlightView {
     const h = rect.height;
     ctx.clearRect(0, 0, w, h);
 
+    const acc = getAccessibility(this.state);
+    const pal = getColorblindPalette(acc.colorblindMode);
     const ppm = this.pxPerMeter;
     const cam = this.getCameraCenterWorld();
-    const shakeAmp = this.sim.shakeIntensity > 0.02 ? this.sim.shakeIntensity * 7.5 : 0;
+    const shakeScale = acc.reducedMotion ? 0 : acc.screenShakeIntensity;
+    const shakeAmp = this.sim.shakeIntensity > 0.02 ? this.sim.shakeIntensity * 7.5 * shakeScale : 0;
     const shakeX = shakeAmp > 0 ? Math.sin(this.animSec * 67) * shakeAmp : 0;
     const shakeY = shakeAmp > 0 ? Math.cos(this.animSec * 53) * shakeAmp : 0;
     const hw = w * 0.5 + shakeX;
@@ -1055,19 +1142,21 @@ export class FlightView {
     const pCenterSY = toSY(0);
     const planetRadPx = cfg.planetRadius * ppm;
 
-    // Orbital shell rings
-    for (const s of cfg.shells) {
+    // Orbital shell rings (respecting active Colorblind / High-Contrast palette!)
+    for (let sIdx = 0; sIdx < cfg.shells.length; sIdx++) {
+      const s = cfg.shells[sIdx];
       const rMid = (cfg.planetRadius + s.targetAlt) * ppm;
       const bandW = (s.maxAlt - s.minAlt) * ppm;
       if (rMid > 300_000 && ppm > 2) continue; // avoid canvas huge-arc precision artifacts at Earth scale close-up
       ctx.beginPath();
       ctx.arc(pCenterSX, pCenterSY, rMid, 0, Math.PI * 2);
-      ctx.strokeStyle = s.color;
-      ctx.globalAlpha = 0.08;
+      ctx.strokeStyle =
+        acc.colorblindMode === 'none' ? s.color : pal.shellColors[sIdx % pal.shellColors.length];
+      ctx.globalAlpha = acc.colorblindMode === 'high_contrast' ? 0.14 : 0.08;
       ctx.lineWidth = Math.max(1.5, bandW);
       ctx.stroke();
-      ctx.globalAlpha = 0.28;
-      ctx.lineWidth = 1;
+      ctx.globalAlpha = acc.colorblindMode === 'high_contrast' ? 0.5 : 0.28;
+      ctx.lineWidth = acc.colorblindMode === 'high_contrast' ? 1.6 : 1;
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -1125,12 +1214,14 @@ export class FlightView {
         this.sim.predictedLandingZone &&
         this.sim.predictedLandingZone.id === this.sim.flightPlan.landingZoneId;
       ctx.strokeStyle = hitsChosen
-        ? 'rgba(60, 227, 150, 0.78)'
+        ? pal.good
         : this.sim.predictedLandingZone
-          ? 'rgba(245, 185, 66, 0.7)'
-          : 'rgba(56, 217, 245, 0.65)';
-      ctx.lineWidth = 1.8;
+          ? pal.warn
+          : pal.cyan;
+      ctx.globalAlpha = 0.8;
+      ctx.lineWidth = acc.colorblindMode === 'high_contrast' ? 2.4 : 1.8;
       ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.restore();
     }
 
@@ -1141,7 +1232,7 @@ export class FlightView {
     const lSX = toSX(landX);
     const lSY = toSY(landY);
     if (lSX > -40 && lSX < w + 40 && lSY > -40 && lSY < h + 40) {
-      ctx.strokeStyle = '#3ce396';
+      ctx.strokeStyle = pal.good;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(lSX, lSY, 9, 0, Math.PI * 2);
@@ -1445,20 +1536,28 @@ export class FlightView {
             ctx.stroke();
           }
 
-          // Target lock reticle + drag handle leash to mouse cursor
-          ctx.strokeStyle = '#38d9f5';
+          // Target lock reticle + drag handle leash (cursor for manual, AUTO-GRAB tag when assisted!)
+          ctx.strokeStyle = pal.cyan;
           ctx.lineWidth = 1.8;
           ctx.beginPath();
           ctx.arc(tSX, tSY, Math.max(10, this.sim.tractorTarget.radius * ppm + 6), 0, Math.PI * 2);
           ctx.stroke();
 
-          ctx.strokeStyle = 'rgba(60, 227, 150, 0.7)';
-          ctx.setLineDash([3, 3]);
-          ctx.beginPath();
-          ctx.moveTo(tSX, tSY);
-          ctx.lineTo(this.mouseScreenX, this.mouseScreenY);
-          ctx.stroke();
-          ctx.setLineDash([]);
+          if (this.sim.tractorAutoActive) {
+            ctx.font = 'bold 9.5px "Cascadia Code", monospace';
+            ctx.fillStyle = pal.good;
+            ctx.fillText('AUTO-GRAB', (mSX + tSX) * 0.5 - 26, (mSY + tSY) * 0.5 - 8);
+          } else {
+            ctx.strokeStyle = pal.good;
+            ctx.globalAlpha = 0.7;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(tSX, tSY);
+            ctx.lineTo(this.mouseScreenX, this.mouseScreenY);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
+          }
         } else {
           // Scanning beam toward cursor while searching for lock
           const dx = this.mouseScreenX - mSX;
@@ -1495,7 +1594,7 @@ export class FlightView {
         const hSY = toSY(g.headY);
         const tension = Math.max(0, Math.min(1.2, g.tensionRatio));
         const cableColor =
-          tension > 0.78 ? '#ff5c6c' : tension > 0.45 ? '#f5b942' : '#d2e4f7';
+          tension > 0.78 ? pal.bad : tension > 0.45 ? pal.warn : '#d2e4f7';
 
         ctx.save();
         // Steel tether line (slight slack wave when shooting/retracting, razor taut when pulling!)
@@ -1544,13 +1643,14 @@ export class FlightView {
         ctx.save();
         ctx.font = 'bold 9.5px "Cascadia Code", monospace';
         ctx.fillStyle = cableColor;
+        const prefix = g.autoGrab ? 'AUTO · ' : '';
         const label =
           g.phase === 'latched'
             ? tension > 0.78
               ? `⚠ TENSION ${Math.round(tension * 100)}%`
-              : `REELING · ${Math.round(tension * 100)}%`
+              : `${prefix}REELING · ${Math.round(tension * 100)}%`
             : g.phase === 'shooting'
-              ? 'HARPOON'
+              ? `${prefix}HARPOON`
               : 'RETRACTING';
         ctx.fillText(label, midX - 28, midY);
         ctx.restore();
@@ -1835,8 +1935,8 @@ export class FlightView {
         const px = craftVel.x / spd;
         const py = craftVel.y / spd;
         const cueR = 68;
-        this.drawNavChevron(ctx, craftSX + px * cueR, craftSY - py * cueR, Math.atan2(-py, px), '#3ce396', 'PRO');
-        this.drawNavChevron(ctx, craftSX - px * cueR, craftSY + py * cueR, Math.atan2(py, -px), '#f5b942', 'RET');
+        this.drawNavChevron(ctx, craftSX + px * cueR, craftSY - py * cueR, Math.atan2(-py, px), pal.good, 'PRO');
+        this.drawNavChevron(ctx, craftSX - px * cueR, craftSY + py * cueR, Math.atan2(py, -px), pal.warn, 'RET');
       }
 
       // Return-to-Guideline Arrow when player deviates off-line!
@@ -1854,7 +1954,7 @@ export class FlightView {
             craftSX + gx * arR,
             craftSY - gy * arR,
             Math.atan2(-gy, gx),
-            '#38d9f5',
+            pal.cyan,
             `LINE ${Math.round(gLen)}m`
           );
         }
@@ -1946,15 +2046,14 @@ export class FlightView {
     if (this.sim.paused || this.sim.slowModeActive) {
       ctx.save();
       const isPaused = this.sim.paused;
-      const accent = isPaused ? '#f5b942' : '#38d9f5';
-      const borderAlpha = isPaused ? 0.55 : 0.35;
+      const accent = isPaused ? pal.warn : pal.cyan;
 
       // Subtle viewport frame glow so time-dilation state is unmistakable without blocking view
-      ctx.strokeStyle = isPaused
-        ? `rgba(245, 185, 66, ${borderAlpha})`
-        : `rgba(56, 217, 245, ${borderAlpha})`;
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = isPaused ? 0.55 : 0.35;
       ctx.lineWidth = isPaused ? 4 : 3;
       ctx.strokeRect(2, 2, w - 4, h - 4);
+      ctx.globalAlpha = 1;
 
       if (isPaused) {
         ctx.fillStyle = 'rgba(6, 13, 22, 0.22)';

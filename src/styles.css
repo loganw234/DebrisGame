@@ -21,6 +21,97 @@
   --font-mono: 'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace;
 }
 
+/* Colorblind & High-Contrast UI Theme Palettes */
+:root[data-cb-mode='deuteranopia'] {
+  --green: #4cc3ff;
+  --green-dim: rgba(76, 195, 255, 0.18);
+  --amber: #ffd147;
+  --amber-dim: rgba(255, 209, 71, 0.18);
+  --red: #ff5ea8;
+  --red-dim: rgba(255, 94, 168, 0.2);
+  --cyan: #7be3ff;
+  --cyan-dim: rgba(123, 227, 255, 0.18);
+  --violet: #b4a7ff;
+  --violet-dim: rgba(180, 167, 255, 0.18);
+}
+
+:root[data-cb-mode='protanopia'] {
+  --green: #38e8ff;
+  --green-dim: rgba(56, 232, 255, 0.18);
+  --amber: #ffe052;
+  --amber-dim: rgba(255, 224, 82, 0.18);
+  --red: #f75ce6;
+  --red-dim: rgba(247, 92, 230, 0.2);
+  --cyan: #70c8ff;
+  --cyan-dim: rgba(112, 200, 255, 0.18);
+  --violet: #b8b0ff;
+  --violet-dim: rgba(184, 176, 255, 0.18);
+}
+
+:root[data-cb-mode='tritanopia'] {
+  --green: #2de6c5;
+  --green-dim: rgba(45, 230, 197, 0.18);
+  --amber: #ff96a8;
+  --amber-dim: rgba(255, 150, 168, 0.18);
+  --red: #ff3b52;
+  --red-dim: rgba(255, 59, 82, 0.2);
+  --cyan: #6ef5e0;
+  --cyan-dim: rgba(110, 245, 224, 0.18);
+  --violet: #ffa6d0;
+  --violet-dim: rgba(255, 166, 208, 0.18);
+}
+
+:root[data-cb-mode='high_contrast'] {
+  --bg: #03070d;
+  --bg-elev: #07101c;
+  --bg-panel: rgba(5, 12, 22, 0.96);
+  --border: #3d6f9e;
+  --border-bright: #70b8f5;
+  --text: #ffffff;
+  --muted: #b8d3ea;
+  --green: #00ff99;
+  --green-dim: rgba(0, 255, 153, 0.22);
+  --amber: #ffee33;
+  --amber-dim: rgba(255, 238, 51, 0.22);
+  --red: #ff3b4e;
+  --red-dim: rgba(255, 59, 78, 0.24);
+  --cyan: #44f2ff;
+  --cyan-dim: rgba(68, 242, 255, 0.22);
+  --violet: #ddb8ff;
+  --violet-dim: rgba(221, 184, 255, 0.22);
+}
+
+:root[data-reduced-motion='1'] *,
+:root[data-reduced-motion='1'] *::before,
+:root[data-reduced-motion='1'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+.cb-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--text);
+}
+
+.cb-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cb-swatch i {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

@@ -1,5 +1,6 @@
 import * as planck from 'planck';
 import { describe, expect, it, vi } from 'vitest';
+import { COLORBLIND_PALETTES, getAccessibility } from './accessibility';
 import {
   CURATED_ARTIFACTS,
   getCatalogEntryByNumber,
@@ -1776,5 +1777,229 @@ describe('DebrisGame core physics & catalog', () => {
     expect(sim.slowModeActive).toBe(false);
     expect(sim.effectiveTimeScale).toBe(4);
     expect(sim.elapsedSec - elapsedAfterSlow).toBeCloseTo(0.2, 4);
+  });
+
+  it('auto-grabs & secures small items via Cable Harpoon while ignoring objects larger than the ship', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_grapple');
+    state.accessibility = {
+      ...getAccessibility(state),
+      autoGrabEnabled: true,
+    };
+    const bp = createBootstrapBlueprint();
+    bp.parts = bp.parts.filter((p) => p.defId !== 'kinetic_gun');
+    bp.parts.push({ uid: 'winch_auto', defId: 'grapple_winch', x: 0.9, y: 0.9, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    // Clear nearby random debris so we test our two exact targets deterministically
+    sim.debris = [];
+
+    const giantTarget = {
+      id: 'giant_booster_1',
+      tier: 'medium' as const,
+      shellId: 'vleo',
+      x: cp.x + 10,
+      y: cp.y,
+      vx: vCirc,
+      vy: 0,
+      angle: 0,
+      omega: 0,
+      mass: 1400,
+      radius: 3.4,
+      material: 'massive spent booster',
+      color: '#ff5c6c',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    const smallTarget = {
+      id: 'small_scrap_1',
+      tier: 'small' as const,
+      shellId: 'vleo',
+      x: cp.x - 14,
+      y: cp.y + 1,
+      vx: vCirc,
+      vy: 0,
+      angle: 0,
+      omega: 0,
+      mass: 3,
+      radius: 0.35,
+      material: 'titanium bolt cluster',
+      color: '#88c0f0',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    sim.debris.push(giantTarget, smallTarget);
+
+    expect(sim.isDebrisLargerThanShip(giantTarget)).toBe(true);
+    expect(sim.isDebrisLargerThanShip(smallTarget)).toBe(false);
+
+    // Hands-free (no RMB/E held): Auto-Grab skips the giant booster, catches & reels in the small item, and secures it!
+    for (let i = 0; i < 150; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        grappleActive: false,
+        aimWorldX: cp.x,
+        aimWorldY: cp.y + 50,
+      });
+    }
+
+    expect(sim.winchSecuredCount).toBeGreaterThanOrEqual(1);
+    expect(sim.smallCaptured).toBeGreaterThanOrEqual(1);
+    expect(sim.winchSalvageValue).toBeGreaterThan(0);
+    // Giant object was NEVER grabbed or secured!
+    expect(sim.debris.some((d) => d.id === 'giant_booster_1' && !d.removed)).toBe(true);
+    expect(sim.debris.some((d) => d.id === 'small_scrap_1' && !d.removed)).toBe(false);
+
+    // Toggling Auto-Grab OFF returns cleanly to full manual (won't fire automatically!)
+    sim.toggleAutoGrab();
+    expect(sim.autoGrabEnabled).toBe(false);
+    sim.debris.push({
+      ...smallTarget,
+      id: 'small_scrap_manual_only',
+      x: sim.getCraftWorldPos().x + 12,
+      y: sim.getCraftWorldPos().y,
+      removed: false,
+      body: null,
+    });
+    for (let i = 0; i < 30; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        grappleActive: false,
+        aimWorldX: 0,
+        aimWorldY: 2000,
+      });
+    }
+    expect(sim.grappleState).toBeNull();
+  });
+
+  it('auto-grabs & secures small items via Magnetic Tractor Beam when Auto-Grab Assist is enabled', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_grapple', 'tech_magnet');
+    state.accessibility = { ...getAccessibility(state), autoGrabEnabled: true };
+    const bp = createBootstrapBlueprint();
+    bp.parts = bp.parts.filter((p) => p.defId !== 'kinetic_gun');
+    bp.parts.push({ uid: 'mag_auto', defId: 'magnet_coil', x: 0.9, y: 0.9, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    sim.debris = [
+      {
+        id: 'mag_small_1',
+        tier: 'small',
+        shellId: 'vleo',
+        x: cp.x + 12,
+        y: cp.y,
+        vx: vCirc,
+        vy: 0,
+        angle: 0,
+        omega: 0,
+        mass: 2.5,
+        radius: 0.34,
+        material: 'alloy clamp',
+        color: '#88c0f0',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      },
+    ];
+
+    for (let i = 0; i < 160; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        aimWorldX: 0,
+        aimWorldY: 2000,
+      });
+    }
+
+    expect(sim.winchSecuredCount).toBeGreaterThanOrEqual(1);
+    expect(sim.smallCaptured).toBeGreaterThanOrEqual(1);
+  });
+
+  it('collapses multiple rapid shear and cargo-loss alerts into a single clean summary toast', () => {
+    const state = makeTestState('compact');
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push(
+      { uid: 'extra_cork_a', defId: 'cork_bumper', x: -1.6, y: 0.5, rotation: 0, stage: 1 },
+      { uid: 'extra_cork_b', defId: 'cork_bumper', x: 1.6, y: 0.5, rotation: 0, stage: 1 },
+      { uid: 'extra_cork_c', defId: 'cork_bumper', x: 0, y: 2.8, rotation: 0, stage: 1 }
+    );
+    state.currentBlueprint = bp;
+    const sim = new FlightSimulation(state);
+    sim.toasts = [];
+
+    // Seed captured dust on each cork piece before shearing them in quick succession
+    for (const uid of ['extra_cork_a', 'extra_cork_b', 'extra_cork_c']) {
+      const f = sim.fixtures.find((x) => x.meta.uid === uid)!;
+      f.meta.dustCount = 5;
+      sim.dustCaptured += 5;
+    }
+
+    sim.severFixtureByUid('extra_cork_a', 'cork abrasion wear');
+    sim.severFixtureByUid('extra_cork_b', 'impact');
+    sim.severFixtureByUid('extra_cork_c', 'cork abrasion wear');
+
+    const shearToasts = sim.toasts.filter((t) => t.mergeKey === 'shear_loss');
+    expect(shearToasts.length).toBe(1);
+    expect(shearToasts[0].shearMeta?.segments).toBe(3);
+    expect(shearToasts[0].shearMeta?.cargoLost).toBe(15);
+    expect(shearToasts[0].text).toContain('3 segments sheared');
+    expect(shearToasts[0].text).toContain('15 captured cargo lost');
+  });
+
+  it('provides distinct Colorblind palettes and suppresses sudden Impact Slow-Mo camera lunges under Reduced Motion', () => {
+    for (const mode of ['none', 'deuteranopia', 'protanopia', 'tritanopia', 'high_contrast'] as const) {
+      const pal = COLORBLIND_PALETTES[mode];
+      expect(new Set([pal.good, pal.warn, pal.bad]).size).toBe(3);
+      expect(pal.shellColors.length).toBe(5);
+    }
+
+    const state = makeTestState('compact');
+    state.accessibility = {
+      ...getAccessibility(state),
+      reducedMotion: true,
+      screenShakeIntensity: 0,
+    };
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push({ uid: 'rm_cork', defId: 'cork_bumper', x: 0, y: 2.8, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.severFixtureByUid('rm_cork', 'impact');
+    // Under Reduced Motion, sudden Impact Slow-Mo camera lunge must NOT fire!
+    expect(sim.impactFocus).toBeNull();
   });
 });

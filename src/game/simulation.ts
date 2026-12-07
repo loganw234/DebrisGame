@@ -3,6 +3,7 @@ import * as planck from 'planck';
 // Raise Box2D's default 2.0 m/step (120 m/s at 60Hz) speed cap so orbital velocities,
 // overspeed thermal heating, kinetic bullets, and 1:1 Earth-scale orbits run unclamped!
 planck.Settings.maxTranslation = 250;
+import { getAccessibility } from './accessibility';
 import { sfx } from './audio';
 import {
   createPlayerDebrisCatalogEntry,
@@ -70,6 +71,7 @@ export interface LiveGrappleState {
   maxTension: number;
   tensionRatio: number; // 0..1 (> 1 snaps!)
   target: LiveDebris | null;
+  autoGrab?: boolean;
 }
 
 export interface LiveLaserBeam {
@@ -240,6 +242,9 @@ export interface HudToast {
   text: string;
   tone: 'good' | 'warn' | 'bad' | 'rare' | 'info';
   ttl: number;
+  mergeKey?: string;
+  shearMeta?: { segments: number; cargoLost: number; reasons: string[] };
+  grabMeta?: { items: number; value: number; lastLabel: string };
 }
 
 interface PendingEmbed {
@@ -321,10 +326,11 @@ export class FlightSimulation {
   public finished = false;
   public summary: MissionSummary | null = null;
 
-  // Guidance Autopilot, SAS Stability Assist & Auto Point-Defense
+  // Guidance Autopilot, SAS Stability Assist, Auto Point-Defense & Auto-Grab Assist
   public guidanceEnabled = true;
   public sasEnabled = true;
   public autoDefenseEnabled = true;
+  public autoGrabEnabled = true;
   public pdTarget: LiveDebris | null = null;
   public pdMountWorld: { x: number; y: number } | null = null;
   public manualOverrideTimer = 0;
@@ -372,6 +378,10 @@ export class FlightSimulation {
   public tractorMountWorld: { x: number; y: number } | null = null;
   public tractorAimWorld: { x: number; y: number } | null = null;
   public tractorBeamActive = false;
+  public tractorAutoActive = false;
+  public winchSalvageValue = 0;
+  public winchSecuredCount = 0;
+  public winchSecuredCatalog: CatalogEntry[] = [];
   public microCaptured = 0;
   public smallCaptured = 0;
   public debrisVaporized = 0;
@@ -426,6 +436,7 @@ export class FlightSimulation {
     this.mu = getGravitationalParameter(this.scaleCfg);
     this.propulsionScale = getPropulsionScale(this.scaleCfg);
     this.passives = getUnlockedPassives(state.unlockedTechIds);
+    this.autoGrabEnabled = getAccessibility(state).autoGrabEnabled;
     this.missionNumber = state.missionCount + 1;
 
     const stats = computeCraftStats(this.blueprint, this.scaleCfg, state.unlockedTechIds);
@@ -494,6 +505,210 @@ export class FlightSimulation {
   public pushToast(text: string, tone: HudToast['tone'] = 'info'): void {
     this.toasts.push({ id: this.nextToastId++, text, tone, ttl: 4.2 });
     if (this.toasts.length > 5) this.toasts.shift();
+  }
+
+  /**
+   * Collapses rapid structural shears / cargo loss alerts into one clean, readable summary toast
+   * instead of stacking 2-4 spammy boxes during a collision or abrasion cascade.
+   */
+  private pushShearLossToast(segments: number, cargoLost: number, reason: string): void {
+    const cleanReason = reason.trim();
+    const existing = this.toasts.find((t) => t.mergeKey === 'shear_loss' && t.shearMeta);
+    if (existing && existing.shearMeta) {
+      existing.shearMeta.segments += segments;
+      existing.shearMeta.cargoLost += cargoLost;
+      if (cleanReason && !existing.shearMeta.reasons.includes(cleanReason)) {
+        existing.shearMeta.reasons.push(cleanReason);
+      }
+      const m = existing.shearMeta;
+      const segText = m.segments === 1 ? '1 segment sheared' : `${m.segments} segments sheared`;
+      const reasonText = m.reasons.slice(0, 3).join(', ');
+      const cargoText = m.cargoLost > 0 ? ` · ${m.cargoLost} captured cargo lost` : '';
+      existing.text = `⚠ Hull Loss: ${segText} (${reasonText})${cargoText}`;
+      existing.ttl = 5.0;
+      return;
+    }
+
+    const segText = segments === 1 ? '1 segment sheared' : `${segments} segments sheared`;
+    const cargoText = cargoLost > 0 ? ` · ${cargoLost} captured cargo lost` : '';
+    this.toasts.push({
+      id: this.nextToastId++,
+      text: `⚠ Hull Loss: ${segText} (${cleanReason})${cargoText}`,
+      tone: 'bad',
+      ttl: 5.0,
+      mergeKey: 'shear_loss',
+      shearMeta: {
+        segments,
+        cargoLost,
+        reasons: cleanReason ? [cleanReason] : [],
+      },
+    });
+    if (this.toasts.length > 5) this.toasts.shift();
+  }
+
+  private pushGrabSecureToast(label: string, value: number): void {
+    const existing = this.toasts.find((t) => t.mergeKey === 'grab_secure' && t.grabMeta);
+    if (existing && existing.grabMeta) {
+      existing.grabMeta.items += 1;
+      existing.grabMeta.value += value;
+      existing.grabMeta.lastLabel = label;
+      existing.text = `✓ Secured ${existing.grabMeta.items} items (latest: ${label} · +$${Math.round(existing.grabMeta.value)})`;
+      existing.ttl = 4.2;
+      return;
+    }
+
+    this.toasts.push({
+      id: this.nextToastId++,
+      text: `✓ Secured ${label} (+$${Math.round(value)})`,
+      tone: 'good',
+      ttl: 4.2,
+      mergeKey: 'grab_secure',
+      grabMeta: { items: 1, value, lastLabel: label },
+    });
+    if (this.toasts.length > 5) this.toasts.shift();
+  }
+
+  /**
+   * Returns approximate bounding radius of the intact ship (meters) used to ensure
+   * Auto-Grab never tries to snatch objects larger than the ship itself.
+   */
+  public getCraftSpanRadius(): number {
+    let maxR = 2.0;
+    for (const f of this.fixtures) {
+      if (f.meta.broken) continue;
+      if (f.meta.a && f.meta.b) {
+        const ra = Math.hypot(f.meta.a.x, f.meta.a.y);
+        const rb = Math.hypot(f.meta.b.x, f.meta.b.y);
+        if (ra > maxR) maxR = ra;
+        if (rb > maxR) maxR = rb;
+      } else {
+        const r = Math.hypot(f.meta.cx, f.meta.cy) + Math.max(f.meta.w, f.meta.h) * 0.5;
+        if (r > maxR) maxR = r;
+      }
+    }
+    return maxR;
+  }
+
+  public isDebrisLargerThanShip(d: LiveDebris): boolean {
+    const shipRadius = this.getCraftSpanRadius();
+    const shipMass = Math.max(120, this.craftBody.getMass());
+    return d.radius >= shipRadius * 0.72 || d.mass >= shipMass * 0.38;
+  }
+
+  private isSmallSecurableItem(d: LiveDebris): boolean {
+    if (d.tier === 'micro' || d.tier === 'small') return true;
+    // Compact historical/comical relics (e.g. EVA glove, spatula, camera, tool bag) fit right in the winch bay!
+    if (d.tier === 'catalog' && d.radius <= 0.75 && d.mass <= 25) return true;
+    return false;
+  }
+
+  private hasOpenMagClampSlot(): boolean {
+    return this.clampedObjects.length < this.getTotalMagClampCapacity();
+  }
+
+  private getNearestOpenMagClampWorld(fromX: number, fromY: number): { x: number; y: number } | null {
+    let best: { x: number; y: number } | null = null;
+    let bestDist = Infinity;
+    for (const f of this.fixtures) {
+      if (f.meta.broken || f.meta.kind !== 'part' || !f.meta.defId) continue;
+      const cap = PARTS[f.meta.defId]?.magClampCapacity ?? 0;
+      if (cap <= 0) continue;
+      const occupied = new Set(
+        this.clampedObjects.filter((c) => c.fixtureUid === f.meta.uid).map((c) => c.slotIndex)
+      );
+      for (let slot = 0; slot < cap; slot++) {
+        if (occupied.has(slot)) continue;
+        const localOX = cap === 2 ? (slot === 0 ? -0.68 : 0.68) : 0;
+        const localOY = f.meta.h * 0.5 + 0.72;
+        const c = Math.cos(f.meta.rotation);
+        const s = Math.sin(f.meta.rotation);
+        const lx = f.meta.cx + localOX * c - localOY * s;
+        const ly = f.meta.cy + localOX * s + localOY * c;
+        const wLocal = this.craftBody.getWorldPoint(planck.Vec2(lx, ly));
+        const wx = this.originX + wLocal.x;
+        const wy = this.originY + wLocal.y;
+        const dist = Math.hypot(wx - fromX, wy - fromY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = { x: wx, y: wy };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Secures a reeled-in small debris item (or compact relic) directly into the craft's recovery bay.
+   */
+  private secureSmallDebris(d: LiveDebris): void {
+    if (d.removed) return;
+    d.removed = true;
+    if (d.body) {
+      this.world.destroyBody(d.body);
+      d.body = null;
+    }
+    if (this.tractorTarget && this.tractorTarget.id === d.id) {
+      this.tractorTarget = null;
+    }
+
+    const shell = this.scaleCfg.shells.find((s) => s.id === d.shellId);
+    const mult = shell?.bountyMultiplier ?? 1;
+
+    let itemVal = 0;
+    if (d.catalog) {
+      this.winchSecuredCatalog.push(d.catalog);
+      itemVal = Math.round(d.catalog.salvageValue * mult);
+      this.addRingCleanup(d.shellId, 4.5);
+    } else if (d.tier === 'micro') {
+      this.microCaptured += 1;
+      itemVal = Math.round(18 * mult);
+      this.winchSalvageValue += itemVal;
+      this.addRingCleanup(d.shellId, 0.55);
+    } else {
+      this.smallCaptured += 1;
+      itemVal = Math.round(44 * mult);
+      this.winchSalvageValue += itemVal;
+      this.addRingCleanup(d.shellId, 1.15);
+    }
+
+    this.winchSecuredCount += 1;
+    this.cargoMass += Math.min(25, Math.max(0.5, d.mass));
+    this.syncCraftMass();
+    sfx.playMagLatch();
+    this.spawnSparkBurst(d.x, d.y, '#3ce396', 10);
+    this.pushGrabSecureToast(d.catalog?.catalogId ?? d.material, itemVal);
+  }
+
+  public toggleAutoGrab(): boolean {
+    this.autoGrabEnabled = !this.autoGrabEnabled;
+    if (this.stateRef.accessibility) {
+      this.stateRef.accessibility.autoGrabEnabled = this.autoGrabEnabled;
+    }
+    if (!this.autoGrabEnabled) {
+      this.tractorAutoActive = false;
+      if (this.grappleState?.autoGrab) {
+        this.grappleState.target = null;
+        this.grappleState.phase = 'retracting';
+        this.grappleState.autoGrab = false;
+      }
+    }
+    this.pushToast(
+      this.autoGrabEnabled
+        ? 'Auto-Grab Assist: ON (automatically reels in & secures manageable items)'
+        : 'Auto-Grab Assist: OFF (manual [RMB]/[E] aiming only)',
+      'info'
+    );
+    return this.autoGrabEnabled;
+  }
+
+  public hasGrabberMounted(): boolean {
+    return this.fixtures.some(
+      (f) =>
+        !f.meta.broken &&
+        f.meta.kind === 'part' &&
+        f.meta.defId &&
+        (PARTS[f.meta.defId]?.toolType === 'grapple' || PARTS[f.meta.defId]?.toolType === 'magnet')
+    );
   }
 
   private setupCraftBody(): void {
@@ -804,6 +1019,17 @@ export class FlightSimulation {
       }
 
       if (!craftMeta || !deb || !debBody || deb.removed || craftMeta.broken) return;
+
+      // Let small items actively being reeled in by the Cable Harpoon (or Auto-Grab Tractor)
+      // glide cleanly into the recovery bay instead of bouncing off hull tanks!
+      if (
+        this.isSmallSecurableItem(deb) &&
+        ((this.grappleState?.phase === 'latched' && this.grappleState.target?.id === deb.id) ||
+          (this.tractorAutoActive && this.tractorTarget?.id === deb.id))
+      ) {
+        contact.setEnabled(false);
+        return;
+      }
 
       const wm = contact.getWorldManifold(null);
       const pt = wm && wm.points.length > 0 ? wm.points[0] : debBody.getPosition();
@@ -1494,7 +1720,7 @@ export class FlightSimulation {
       }
     }
     if (detached > 0) {
-      detached += this.pruneDisconnectedFixtures('stage separation');
+      detached += this.pruneDisconnectedFixtures('stage separation').disconnected;
       this.syncCraftMass();
     }
     if (this.currentStage >= 2 && this.currentAltitude < this.scaleCfg.atmosphereHeight) {
@@ -2136,9 +2362,9 @@ export class FlightSimulation {
       if (!this.checkedLiftoffConnectivity) {
         this.checkedLiftoffConnectivity = true;
         const loose = this.pruneDisconnectedFixtures('unattached at liftoff');
-        if (loose > 0) {
+        if (loose.disconnected > 0) {
           this.syncCraftMass();
-          this.pushToast(`${loose} unattached segment(s) broke away at liftoff! Brace with trusses.`, 'warn');
+          this.pushShearLossToast(loose.disconnected, loose.lostCargo, 'unattached at liftoff');
         }
       }
       if (autopilotControlling) {
@@ -2216,86 +2442,146 @@ export class FlightSimulation {
     }
 
     // 6. Grabber Tools: Magnetic Tractor Beam (Tier 2+) & Mechanical Cable Harpoon Winch (Tier 1+)
-    const useMagnet = input.magnetActive && magnetMounts.length > 0;
-    const useGrapple =
+    // Manual [RMB]/[E] always takes priority; when idle and Auto-Grab Assist is ON, grabbers
+    // automatically acquire & secure nearby manageable targets (ignoring anything larger than the ship!).
+    const manualMagnet = input.magnetActive && magnetMounts.length > 0;
+    const manualGrapple =
       grappleMounts.length > 0 &&
       (Boolean(input.grappleActive) || (input.magnetActive && magnetMounts.length === 0));
+    const canAutoGrab = this.autoGrabEnabled && this.launched && !this.finished;
+    const autoMagnetAllowed = !manualMagnet && magnetMounts.length > 0 && canAutoGrab;
 
-    if (useMagnet) {
+    if (manualMagnet || autoMagnetAllowed) {
       const mLocal = this.craftBody.getWorldPoint(planck.Vec2(magnetMounts[0].x, magnetMounts[0].y));
       const mWorldX = this.originX + mLocal.x;
       const mWorldY = this.originY + mLocal.y;
-      this.tractorMountWorld = { x: mWorldX, y: mWorldY };
-      this.tractorAimWorld = { x: input.aimWorldX, y: input.aimWorldY };
-      this.tractorBeamActive = true;
-
       const maxRange = 46;
+      const isAuto = !manualMagnet;
+      this.tractorAutoActive = isAuto;
+
       // Validate existing lock
       if (this.tractorTarget) {
         const t = this.tractorTarget;
         const distFromMount = Math.hypot(t.x - mWorldX, t.y - mWorldY);
-        if (t.removed || !t.body || distFromMount > maxRange + 6) {
+        const relSpd = Math.hypot(t.vx - craftVel.x, t.vy - craftVel.y);
+        const invalidAuto =
+          isAuto &&
+          (t.dragSailDeployed ||
+            this.isDebrisLargerThanShip(t) ||
+            relSpd > 38 ||
+            (!this.isSmallSecurableItem(t) && !this.hasOpenMagClampSlot()));
+        if (t.removed || !t.body || distFromMount > maxRange + 6 || invalidAuto) {
           this.tractorTarget = null;
         }
       }
 
-      // Acquire nearest debris near mouse cursor within tractor range
+      // Acquire target: near mouse cursor (manual) OR best manageable debris in range (Auto-Grab!)
       if (!this.tractorTarget) {
-        let bestDist = 14;
-        let bestDebris: LiveDebris | null = null;
-        for (const d of this.debris) {
-          if (d.removed || !d.body) continue;
-          const distMount = Math.hypot(d.x - mWorldX, d.y - mWorldY);
-          if (distMount > maxRange) continue;
-          const distCursor = Math.hypot(d.x - input.aimWorldX, d.y - input.aimWorldY);
-          if (distCursor < bestDist + d.radius) {
-            bestDist = distCursor;
-            bestDebris = d;
+        if (manualMagnet) {
+          let bestDist = 14;
+          let bestDebris: LiveDebris | null = null;
+          for (const d of this.debris) {
+            if (d.removed || !d.body) continue;
+            const distMount = Math.hypot(d.x - mWorldX, d.y - mWorldY);
+            if (distMount > maxRange) continue;
+            const distCursor = Math.hypot(d.x - input.aimWorldX, d.y - input.aimWorldY);
+            if (distCursor < bestDist + d.radius) {
+              bestDist = distCursor;
+              bestDebris = d;
+            }
           }
+          this.tractorTarget = bestDebris;
+        } else {
+          let bestScore = Infinity;
+          let bestDebris: LiveDebris | null = null;
+          const hasClamp = this.hasOpenMagClampSlot();
+          for (const d of this.debris) {
+            if (d.removed || !d.body || d.dragSailDeployed) continue;
+            if (this.isDebrisLargerThanShip(d)) continue;
+            const smallOk = this.isSmallSecurableItem(d);
+            if (!smallOk && !hasClamp) continue;
+            const distMount = Math.hypot(d.x - mWorldX, d.y - mWorldY);
+            if (distMount > maxRange - 2) continue;
+            const relSpd = Math.hypot(d.vx - craftVel.x, d.vy - craftVel.y);
+            if (relSpd > 34) continue;
+            const priorityBias = d.catalog ? -12 : d.tier === 'small' ? -4 : 0;
+            const score = distMount + priorityBias;
+            if (score < bestScore) {
+              bestScore = score;
+              bestDebris = d;
+            }
+          }
+          this.tractorTarget = bestDebris;
         }
-        this.tractorTarget = bestDebris;
       }
 
       const targetBody = this.tractorTarget?.body ?? null;
       if (this.tractorTarget && targetBody) {
         const target = this.tractorTarget;
-        // Clamp pull aim point within beam range around magnet mount
+        this.tractorMountWorld = { x: mWorldX, y: mWorldY };
+        this.tractorBeamActive = true;
+
+        // Pull target toward cursor (manual) OR toward open Mag-Lock Clamp / mount capture pocket (Auto-Grab!)
         let dragWX = input.aimWorldX;
         let dragWY = input.aimWorldY;
-        const aimDx = dragWX - mWorldX;
-        const aimDy = dragWY - mWorldY;
-        const aimDist = Math.hypot(aimDx, aimDy);
-        if (aimDist > maxRange - 2) {
-          dragWX = mWorldX + (aimDx / aimDist) * (maxRange - 2);
-          dragWY = mWorldY + (aimDy / aimDist) * (maxRange - 2);
+        if (isAuto) {
+          const clampSpot = !this.isSmallSecurableItem(target)
+            ? this.getNearestOpenMagClampWorld(target.x, target.y)
+            : null;
+          dragWX = clampSpot ? clampSpot.x : mWorldX;
+          dragWY = clampSpot ? clampSpot.y : mWorldY;
+        } else {
+          const aimDx = dragWX - mWorldX;
+          const aimDy = dragWY - mWorldY;
+          const aimDist = Math.hypot(aimDx, aimDy);
+          if (aimDist > maxRange - 2) {
+            dragWX = mWorldX + (aimDx / aimDist) * (maxRange - 2);
+            dragWY = mWorldY + (aimDy / aimDist) * (maxRange - 2);
+          }
         }
+        this.tractorAimWorld = { x: dragWX, y: dragWY };
 
-        const dragLocal = this.toLocal(dragWX, dragWY);
-        const dp = targetBody.getPosition();
-        const dv = targetBody.getLinearVelocity();
-        const ex = dragLocal.x - dp.x;
-        const ey = dragLocal.y - dp.y;
-        const eDist = Math.hypot(ex, ey);
-        const rvx = dv.x - craftVel.x;
-        const rvy = dv.y - craftVel.y;
+        // Auto-secure small items once smoothly pulled right up to the mount!
+        const distNow = Math.hypot(target.x - mWorldX, target.y - mWorldY);
+        const relSpdNow = Math.hypot(target.vx - craftVel.x, target.vy - craftVel.y);
+        if (this.isSmallSecurableItem(target) && distNow <= 3.4 && relSpdNow <= 24) {
+          this.secureSmallDebris(target);
+        } else {
+          const dragLocal = this.toLocal(dragWX, dragWY);
+          const dp = targetBody.getPosition();
+          const dv = targetBody.getLinearVelocity();
+          const ex = dragLocal.x - dp.x;
+          const ey = dragLocal.y - dp.y;
+          const eDist = Math.hypot(ex, ey);
+          const rvx = dv.x - craftVel.x;
+          const rvy = dv.y - craftVel.y;
 
-        // Momentum-respecting magnetic pull: smooth bounded acceleration toward cursor,
-        // very light damping so fast objects curve rather than snapping dead-still!
-        const dirX = eDist > 0.2 ? ex / eDist : 0;
-        const dirY = eDist > 0.2 ? ey / eDist : 0;
-        const ramp = Math.min(1, eDist / 6.0);
-        const maxAccelForSmall = 18.0; // m/s^2 max pull accel on light objects
-        const maxEmitterForce = 260; // N total emitter ceiling (heavy derelicts tug slowly!)
-        const pullMag = Math.min(maxEmitterForce, target.mass * maxAccelForSmall * ramp);
+          // Momentum-respecting magnetic pull: smooth bounded acceleration toward target point
+          const dirX = eDist > 0.2 ? ex / eDist : 0;
+          const dirY = eDist > 0.2 ? ey / eDist : 0;
+          const ramp = Math.min(1, eDist / (isAuto ? 4.0 : 6.0));
+          const maxAccelForSmall = isAuto ? 24.0 : 18.0;
+          const maxEmitterForce = 260;
+          const pullMag = Math.min(maxEmitterForce, target.mass * maxAccelForSmall * ramp);
 
-        // Very gentle velocity damping (0.55) so momentum stays real and you still need alignment
-        const dampMag = Math.min(maxEmitterForce * 0.25, target.mass * 0.55);
-        const fx = dirX * pullMag - rvx * dampMag;
-        const fy = dirY * pullMag - rvy * dampMag;
+          const dampCoeff = isAuto ? 1.45 : 0.55;
+          const dampMag = Math.min(maxEmitterForce * 0.35, target.mass * dampCoeff);
+          const fx = dirX * pullMag - rvx * dampMag;
+          const fy = dirY * pullMag - rvy * dampMag;
 
-        targetBody.applyForceToCenter(planck.Vec2(fx, fy), true);
-        // Newton's 3rd Law: equal & opposite reaction force at magnet mount!
-        this.craftBody.applyForce(planck.Vec2(-fx * 0.65, -fy * 0.65), mLocal, true);
+          targetBody.applyForceToCenter(planck.Vec2(fx, fy), true);
+          // Newton's 3rd Law: equal & opposite reaction force at magnet mount!
+          this.craftBody.applyForce(planck.Vec2(-fx * 0.65, -fy * 0.65), mLocal, true);
+        }
+      } else if (manualMagnet) {
+        this.tractorMountWorld = { x: mWorldX, y: mWorldY };
+        this.tractorAimWorld = { x: input.aimWorldX, y: input.aimWorldY };
+        this.tractorBeamActive = true;
+      } else {
+        this.tractorBeamActive = false;
+        this.tractorAutoActive = false;
+        this.tractorMountWorld = null;
+        this.tractorAimWorld = null;
       }
     } else {
       // Check if a released debris object was slung into atmospheric decay!
@@ -2313,13 +2599,22 @@ export class FlightSimulation {
       }
       this.tractorTarget = null;
       this.tractorBeamActive = false;
+      this.tractorAutoActive = false;
       this.tractorMountWorld = null;
       this.tractorAimWorld = null;
     }
 
-    // 6b. Mechanical Cable Harpoon Winch (physical shooting claw, spring-tension reel-in, and snap risk!)
+    // 6b. Mechanical Cable Harpoon Winch (physical shooting claw, spring-tension reel-in, small-item securing & Auto-Grab!)
     if (grappleMounts.length > 0) {
-      this.updateCableGrapple(dt, useGrapple, grappleMounts[0], input.aimWorldX, input.aimWorldY, craftVel);
+      this.updateCableGrapple(
+        dt,
+        manualGrapple,
+        canAutoGrab && !manualMagnet,
+        grappleMounts[0],
+        input.aimWorldX,
+        input.aimWorldY,
+        craftVel
+      );
     } else {
       this.grappleState = null;
     }
@@ -3015,13 +3310,14 @@ export class FlightSimulation {
 
   /**
    * Tier-1 Mechanical Cable Harpoon / Tether Winch:
-   * Fires a steel claw along the aim vector, latches on impact, and reels targets back
-   * under real spring-damper physics (applying equal-and-opposite reaction force/torque to the craft
-   * and snapping the steel cable if over-strained by a hypervelocity derelict!).
+   * Fires a steel claw along the aim vector (Manual [RMB]/[E] OR Auto-Grab Assist on manageable targets),
+   * latches on impact, reels targets back under real spring-damper physics, and secures small items
+   * directly into the craft's recovery bay once retracted!
    */
   private updateCableGrapple(
     dt: number,
-    active: boolean,
+    manualActive: boolean,
+    autoGrabAllowed: boolean,
     mount: { x: number; y: number; range: number; maxTension: number },
     aimWorldX: number,
     aimWorldY: number,
@@ -3032,9 +3328,44 @@ export class FlightSimulation {
     const mWorldY = this.originY + mLocal.y;
 
     if (!this.grappleState) {
-      if (!active) return;
-      let dx = aimWorldX - mWorldX;
-      let dy = aimWorldY - mWorldY;
+      let launchAimX = aimWorldX;
+      let launchAimY = aimWorldY;
+      let isAutoShot = false;
+
+      if (!manualActive) {
+        if (!autoGrabAllowed) return;
+        // Auto-Grab: scan for best manageable target smaller than the ship within winch range
+        const hasClamp = this.hasOpenMagClampSlot();
+        let bestTarget: LiveDebris | null = null;
+        let bestScore = Infinity;
+        for (const d of this.debris) {
+          if (d.removed || d.dragSailDeployed) continue;
+          if (this.tractorTarget && d.id === this.tractorTarget.id) continue;
+          if (this.isDebrisLargerThanShip(d)) continue;
+          const smallOk = this.isSmallSecurableItem(d);
+          if (!smallOk && !hasClamp) continue;
+          const dist = Math.hypot(d.x - mWorldX, d.y - mWorldY);
+          if (dist < 2.2 || dist > mount.range - 2) continue;
+          const relSpd = Math.hypot(d.vx - craftVel.x, d.vy - craftVel.y);
+          if (relSpd > 28) continue;
+          const priorityBias = d.catalog ? -14 : d.tier === 'small' ? -5 : 0;
+          const score = dist + priorityBias;
+          if (score < bestScore) {
+            bestScore = score;
+            bestTarget = d;
+          }
+        }
+        if (!bestTarget) return;
+        // Lead target slightly for crisp automated harpoon catches
+        const dist = Math.hypot(bestTarget.x - mWorldX, bestTarget.y - mWorldY);
+        const tFlight = dist / 88;
+        launchAimX = bestTarget.x + (bestTarget.vx - craftVel.x) * tFlight;
+        launchAimY = bestTarget.y + (bestTarget.vy - craftVel.y) * tFlight;
+        isAutoShot = true;
+      }
+
+      let dx = launchAimX - mWorldX;
+      let dy = launchAimY - mWorldY;
       const len = Math.hypot(dx, dy);
       if (len < 0.05) {
         const a = this.craftBody.getAngle();
@@ -3058,6 +3389,7 @@ export class FlightSimulation {
         maxTension: mount.maxTension,
         tensionRatio: 0,
         target: null,
+        autoGrab: isAutoShot,
       };
       sfx.playMetalClank(false);
       this.spawnSparkBurst(mWorldX + dx * 1.2, mWorldY + dy * 1.2, '#e2effc', 4);
@@ -3067,6 +3399,9 @@ export class FlightSimulation {
     const g = this.grappleState;
     g.mountWorldX = mWorldX;
     g.mountWorldY = mWorldY;
+    // Manual hold smoothly takes over an active auto-grab tether
+    if (manualActive) g.autoGrab = false;
+    const active = manualActive || (Boolean(g.autoGrab) && autoGrabAllowed);
 
     if (g.phase === 'shooting') {
       g.headX += g.headVx * dt;
@@ -3074,11 +3409,12 @@ export class FlightSimulation {
       const distFromMount = Math.hypot(g.headX - mWorldX, g.headY - mWorldY);
       g.cableLength = distFromMount;
 
-      // Check for claw impact with any debris object (preferring larger/catalog/player targets!)
+      // Check for claw impact with any debris object (auto-grab skips items larger than the ship!)
       let hitTarget: LiveDebris | null = null;
       let bestScore = Infinity;
       for (const d of this.debris) {
         if (d.removed) continue;
+        if (g.autoGrab && this.isDebrisLargerThanShip(d)) continue;
         const distHead = Math.hypot(d.x - g.headX, d.y - g.headY);
         const catchRadius = d.radius + 3.1;
         if (distHead <= catchRadius) {
@@ -3101,10 +3437,12 @@ export class FlightSimulation {
         this.grappleCatches += 1;
         sfx.playMagLatch();
         this.spawnSparkBurst(hitTarget.x, hitTarget.y, '#7ce8ff', 8);
-        this.pushToast(
-          `Harpoon latched onto ${hitTarget.catalog?.catalogId ?? hitTarget.material} — reeling in!`,
-          'good'
-        );
+        if (!g.autoGrab) {
+          this.pushToast(
+            `Harpoon latched onto ${hitTarget.catalog?.catalogId ?? hitTarget.material} — reeling in!`,
+            'good'
+          );
+        }
         return;
       }
 
@@ -3140,10 +3478,23 @@ export class FlightSimulation {
       const dx = t.x - mWorldX;
       const dy = t.y - mWorldY;
       const actualDist = Math.hypot(dx, dy);
+      const cWorld = this.getCraftWorldPos();
+      const craftDist = Math.hypot(t.x - cWorld.x, t.y - cWorld.y);
 
-      // Steadily reel winch cable inward
-      const reelSpeed = 13.5; // m/s
-      g.cableLength = Math.max(2.0, g.cableLength - reelSpeed * dt);
+      // Once a small item (or compact relic) is reeled all the way back to the winch/hull, SECURE it cleanly!
+      if (
+        this.isSmallSecurableItem(t) &&
+        (actualDist <= 3.6 || craftDist <= this.getCraftSpanRadius() + 1.0)
+      ) {
+        this.secureSmallDebris(t);
+        g.target = null;
+        this.grappleState = null;
+        return;
+      }
+
+      // Steadily reel winch cable inward (auto-grab modulates reel speed gently under load to avoid accidental snaps)
+      const reelSpeed = g.autoGrab && g.tensionRatio > 0.62 ? 4.5 : 13.5; // m/s
+      g.cableLength = Math.max(1.8, g.cableLength - reelSpeed * dt);
 
       if (actualDist > g.cableLength && actualDist > 0.15) {
         // Unit vector pulling target toward the ship's winch mount
@@ -3174,12 +3525,16 @@ export class FlightSimulation {
         }
 
         const pullF = Math.min(tension, g.maxTension);
+        // Add gentle transverse damping on light securable items so they reel cleanly into the winch bay
+        const smallDamp = this.isSmallSecurableItem(t) ? t.mass * 2.4 : 0;
+        const fx = nx * pullF - rvx * smallDamp;
+        const fy = ny * pullF - rvy * smallDamp;
         if (t.body) {
-          t.body.applyForceToCenter(planck.Vec2(nx * pullF, ny * pullF), true);
+          t.body.applyForceToCenter(planck.Vec2(fx, fy), true);
         } else {
           const invM = 1 / Math.max(1, t.mass);
-          t.vx += nx * pullF * invM * dt;
-          t.vy += ny * pullF * invM * dt;
+          t.vx += fx * invM * dt;
+          t.vy += fy * invM * dt;
         }
         // Newton's 3rd Law: equal & opposite pull + torque applied right at the winch mount!
         this.craftBody.applyForce(planck.Vec2(-nx * pullF * 0.8, -ny * pullF * 0.8), mLocal, true);
@@ -4027,6 +4382,7 @@ export class FlightSimulation {
     severity: 'hit' | 'shear' | 'heat'
   ): void {
     if (!this.scaleCfg.impactSlowMoEnabled) return;
+    if (getAccessibility(this.stateRef).reducedMotion) return;
     if (severity === 'hit' && this.impactCooldownRealSec > 0) return;
     if (severity === 'shear' && this.impactCooldownRealSec > 3.2) return;
     if (severity === 'heat' && this.impactCooldownRealSec > 1.5) return;
@@ -4136,9 +4492,9 @@ export class FlightSimulation {
    * BFS connectivity check from intact Command Pod(s):
    * any intact fixture no longer structurally reachable shears off along with its captured particles.
    */
-  private pruneDisconnectedFixtures(_reason: string): number {
+  private pruneDisconnectedFixtures(_reason: string): { disconnected: number; lostCargo: number } {
     const intact = this.fixtures.filter((f) => !f.meta.broken);
-    if (intact.length === 0) return 0;
+    if (intact.length === 0) return { disconnected: 0, lostCargo: 0 };
 
     const nodes: StructuralNode[] = intact.map((f) => ({
       uid: f.meta.uid,
@@ -4155,17 +4511,18 @@ export class FlightSimulation {
 
     // If no pod remains, everything is disconnected
     const hasRoot = nodes.some((n) => n.isRoot);
-    if (!hasRoot) return 0;
+    if (!hasRoot) return { disconnected: 0, lostCargo: 0 };
 
     const connected = findStructurallyConnectedUids(nodes);
-    let disconnectedCount = 0;
+    let disconnected = 0;
+    let lostCargo = 0;
     for (const item of intact) {
       if (!connected.has(item.meta.uid)) {
-        this.detachSingleFixture(item, true);
-        disconnectedCount += 1;
+        lostCargo += this.detachSingleFixture(item, true);
+        disconnected += 1;
       }
     }
-    return disconnectedCount;
+    return { disconnected, lostCargo };
   }
 
   /**
@@ -4188,11 +4545,12 @@ export class FlightSimulation {
       return 1;
     }
 
-    const disconnected = this.pruneDisconnectedFixtures(reason);
+    const pruned = this.pruneDisconnectedFixtures(reason);
     this.refreshPartSeams();
     this.syncCraftMass();
 
-    const totalSevered = 1 + disconnected;
+    const totalSevered = 1 + pruned.disconnected;
+    const totalLostCargo = lostFromTarget + pruned.lostCargo;
     if (target.meta.material === 'cork' || reason.toLowerCase().includes('cork')) {
       this.corkWornAway = true;
     }
@@ -4205,17 +4563,7 @@ export class FlightSimulation {
         : `PART SHEARED · ${reason.toUpperCase()}`,
       'shear'
     );
-    if (disconnected > 0) {
-      this.pushToast(
-        `Structural shear (${reason}): ${totalSevered} segments disconnected${lostFromTarget > 0 ? ' (captured cargo lost!)' : ''}!`,
-        'bad'
-      );
-    } else {
-      this.pushToast(
-        `Segment sheared off (${reason})${lostFromTarget > 0 ? ` — ${lostFromTarget} captured particles lost!` : '.'}`,
-        'bad'
-      );
-    }
+    this.pushShearLossToast(totalSevered, totalLostCargo, reason);
     return totalSevered;
   }
 
@@ -4510,6 +4858,12 @@ export class FlightSimulation {
         }
       }
 
+      // 1b. Compact relics secured directly inside the Harpoon/Tractor recovery bay -> Museum quality!
+      for (const cat of this.winchSecuredCatalog) {
+        catalogReturned.push(cat);
+        catalogMuseumReturned.push(cat);
+      }
+
       // 2. Any loose debris physically riding inside the scoop at touchdown
       for (const d of this.debris) {
         if (d.removed) continue;
@@ -4529,8 +4883,8 @@ export class FlightSimulation {
       }
     }
 
-    // Salvage value from embedded cork/aerogel flecks + swept micro-dust + scooped loose debris
-    let rawSalvage = scoopSmallBonus + scoopMediumBonus + this.dustSalvageValue;
+    // Salvage value from embedded cork/aerogel flecks + swept micro-dust + winch-secured items + scooped loose debris
+    let rawSalvage = scoopSmallBonus + scoopMediumBonus + this.dustSalvageValue + this.winchSalvageValue;
     for (const sp of this.embeddedSpecks) {
       rawSalvage += sp.value;
     }

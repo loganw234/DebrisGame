@@ -1,9 +1,14 @@
+import {
+  applyAccessibilityDocumentAttrs,
+  COLORBLIND_PALETTES,
+  getAccessibility,
+} from '../game/accessibility';
 import { sfx } from '../game/audio';
 import { TOTAL_CATALOG_OBJECTS } from '../game/catalog';
 import { makeShellsForRadius, SCALE_PRESETS } from '../game/config';
 import { PARTS, TECH_TREE } from '../game/parts';
 import { getPartSvgMarkup } from '../game/svgAssets';
-import { GameState } from '../game/types';
+import { ColorblindMode, GameState } from '../game/types';
 
 export function renderRdAndCatalogView(
   root: HTMLElement,
@@ -235,9 +240,91 @@ export function renderScaleSettingsView(
   const cfg = state.scaleConfig;
   const volPct = Math.round((state.audioVolume ?? 0.75) * 100);
   const muted = Boolean(state.audioMuted);
+  const acc = getAccessibility(state);
+  state.accessibility = acc;
+  const shakePct = Math.round(acc.screenShakeIntensity * 100);
+  const activePal = COLORBLIND_PALETTES[acc.colorblindMode];
+
+  const cbModes: ColorblindMode[] = ['none', 'deuteranopia', 'protanopia', 'tritanopia', 'high_contrast'];
+  const cbButtonsHtml = cbModes
+    .map((m) => {
+      const p = COLORBLIND_PALETTES[m];
+      return `<button class="btn ${acc.colorblindMode === m ? 'primary' : ''}" data-cb-mode="${m}">${p.label}</button>`;
+    })
+    .join('');
 
   root.innerHTML = `
-    <div class="page-scroll" style="max-width:760px;">
+    <div class="page-scroll" style="max-width:780px;">
+      <div class="card" style="border-color:rgba(56, 217, 245, 0.42);">
+        <div class="section-title" style="font-size:13px;">
+          <span>Accessibility &amp; Flight Assists</span>
+          <span class="badge cyan">TWEAKABLE ANYTIME</span>
+        </div>
+        <div class="part-desc">
+          Tune capture assists, visual density, camera motion, and colorblind palettes to match your comfort level—or switch back to full manual anytime.
+        </div>
+
+        <div class="btn-row" style="margin-top:6px;">
+          <button class="btn success" data-assist-preset="relaxed">Preset: Relaxed Assisted</button>
+          <button class="btn primary" data-assist-preset="standard">Preset: Standard</button>
+          <button class="btn amber" data-assist-preset="manual">Preset: Full Manual</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:2px;">
+          <input type="checkbox" id="cfg-autograb" ${acc.autoGrabEnabled ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Auto-Grab Assist (Cable Harpoon &amp; Magnetic Tractor)</strong><br/>
+            <span class="muted">Automatically latches, reels in, and secures nearby manageable debris &amp; small relics within range (never grabs objects larger than your ship). You can always override manually with <strong>[RMB]/[E]</strong> or toggle mid-flight with <strong>[U]</strong>.</span>
+          </span>
+        </label>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-simple-hud" ${acc.simpleHud ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Simple Flight HUD</strong><br/>
+            <span class="muted">Reduces visual density in flight by hiding secondary instruments (Attitude Dial, Speed Envelope bar, Capture Span, and extra button rows) while keeping essential flight telemetry &amp; Pause/Slow-Mo front and center.</span>
+          </span>
+        </label>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <div class="field-label">
+            <span>Camera Shake Intensity</span>
+            <span class="val-cyan" id="cfg-shake-label">${acc.reducedMotion ? 'OFF (Reduced Motion)' : `${shakePct}%`}</span>
+          </div>
+          <input type="range" id="cfg-shake" min="0" max="100" step="5" value="${shakePct}" ${acc.reducedMotion ? 'disabled' : ''} />
+        </div>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:4px;">
+          <input type="checkbox" id="cfg-reduced-motion" ${acc.reducedMotion ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Reduced Motion</strong><br/>
+            <span class="muted">Disables camera shake, sudden Impact Slow-Mo zoom lunges, expanding shockwave flashes, and pulsing UI animations.</span>
+          </span>
+        </label>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <div class="field-label">
+            <span>Colorblind &amp; High-Contrast Palette</span>
+            <span class="val-cyan">${activePal.label}</span>
+          </div>
+          <div class="btn-row" style="margin-top:4px;">${cbButtonsHtml}</div>
+          <div class="part-desc" style="margin-top:4px;">${activePal.description}</div>
+          <div class="cb-swatch-row mono">
+            <span class="cb-swatch"><i style="background:${activePal.good};"></i> Safe / Prograde</span>
+            <span class="cb-swatch"><i style="background:${activePal.warn};"></i> Caution / Retro</span>
+            <span class="cb-swatch"><i style="background:${activePal.bad};"></i> Hazard / Shear</span>
+            <span class="cb-swatch"><i style="background:${activePal.cyan};"></i> Nav / Info</span>
+            <span class="cb-swatch"><i style="background:${activePal.violet};"></i> Catalog / Mag</span>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="section-title" style="font-size:13px;">World Scale &amp; Physics Tuning</div>
         <div class="part-desc">
@@ -329,6 +416,69 @@ export function renderScaleSettingsView(
       </div>
     </div>
   `;
+
+  root.querySelectorAll('[data-assist-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.getAttribute('data-assist-preset');
+      if (preset === 'relaxed') {
+        acc.autoGrabEnabled = true;
+        acc.simpleHud = true;
+        acc.screenShakeIntensity = 0.35;
+        acc.reducedMotion = false;
+      } else if (preset === 'standard') {
+        acc.autoGrabEnabled = true;
+        acc.simpleHud = false;
+        acc.screenShakeIntensity = 1.0;
+        acc.reducedMotion = false;
+      } else if (preset === 'manual') {
+        acc.autoGrabEnabled = false;
+        acc.simpleHud = false;
+        acc.screenShakeIntensity = 1.0;
+        acc.reducedMotion = false;
+      }
+      state.accessibility = { ...acc };
+      applyAccessibilityDocumentAttrs(state.accessibility);
+      onUpdate();
+    });
+  });
+
+  root.querySelector('#cfg-autograb')?.addEventListener('change', (e) => {
+    acc.autoGrabEnabled = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-simple-hud')?.addEventListener('change', (e) => {
+    acc.simpleHud = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    applyAccessibilityDocumentAttrs(state.accessibility);
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-shake')?.addEventListener('input', (e) => {
+    const v = Number((e.target as HTMLInputElement).value) / 100;
+    acc.screenShakeIntensity = v;
+    state.accessibility = { ...acc };
+    const lbl = root.querySelector('#cfg-shake-label');
+    if (lbl) lbl.textContent = `${Math.round(v * 100)}%`;
+  });
+  root.querySelector('#cfg-shake')?.addEventListener('change', () => onUpdate());
+
+  root.querySelector('#cfg-reduced-motion')?.addEventListener('change', (e) => {
+    acc.reducedMotion = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    applyAccessibilityDocumentAttrs(state.accessibility);
+    onUpdate();
+  });
+
+  root.querySelectorAll('[data-cb-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      acc.colorblindMode = btn.getAttribute('data-cb-mode') as ColorblindMode;
+      state.accessibility = { ...acc };
+      applyAccessibilityDocumentAttrs(state.accessibility);
+      onUpdate();
+    });
+  });
 
   root.querySelectorAll('[data-scale]').forEach((btn) => {
     btn.addEventListener('click', () => {

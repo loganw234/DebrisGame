@@ -409,6 +409,16 @@ export type TutorialStep =
   | 'flight_watch'
   | 'completed';
 
+export type ColorblindMode = 'none' | 'deuteranopia' | 'protanopia' | 'tritanopia' | 'high_contrast';
+
+export interface AccessibilitySettings {
+  autoGrabEnabled: boolean; // Auto-fire Harpoon / Magnet on eligible targets smaller than the ship
+  screenShakeIntensity: number; // 0..1 multiplier for camera shake (0 = off)
+  reducedMotion: boolean; // Reduces camera zoom-lunge, shake, pulsing animations & flash effects
+  simpleHud: boolean; // Lower-density flight HUD showing core instruments & actions
+  colorblindMode: ColorblindMode; // Accessible palette across UI & flight canvas
+}
+
 export interface GameState {
   cash: number;
   research: number;
@@ -434,6 +444,7 @@ export interface GameState {
   moonDiscovered?: boolean;
   audioMuted?: boolean;
   audioVolume?: number;
+  accessibility?: AccessibilitySettings;
   currentFlightPlan: FlightPlan;
   totalDebrisCleared: number;
   kesslerIndex: number; // 0..100+

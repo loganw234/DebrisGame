@@ -1,4 +1,9 @@
 import './styles.css';
+import {
+  applyAccessibilityDocumentAttrs,
+  createDefaultAccessibility,
+  getAccessibility,
+} from './game/accessibility';
 import { sfx } from './game/audio';
 import { MOON_DUST_EXHIBIT } from './game/catalog';
 import { createInitialLaunchSites, SCALE_PRESETS } from './game/config';
@@ -123,6 +128,7 @@ function createFreshState(): GameState {
     moonDiscovered: false,
     audioMuted: false,
     audioVolume: 0.75,
+    accessibility: createDefaultAccessibility(),
     currentFlightPlan: {
       targetShellId: 'vleo',
       orbitLoops: 0.78,
@@ -222,6 +228,7 @@ function loadState(): GameState {
       moonDiscovered: Boolean(parsed.moonDiscovered),
       audioMuted: Boolean(parsed.audioMuted),
       audioVolume: parsed.audioVolume ?? 0.75,
+      accessibility: getAccessibility(parsed),
       currentFlightPlan: parsed.currentFlightPlan ?? fresh.currentFlightPlan,
       launchSites: hydratedSites,
       contracts: parsed.contracts ?? fresh.contracts,
@@ -252,6 +259,7 @@ class DebrisGameApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.state = loadState();
+    applyAccessibilityDocumentAttrs(getAccessibility(this.state));
     sfx.setAudioSettings(this.state.audioVolume ?? 0.75, Boolean(this.state.audioMuted));
     preloadAllSprites();
     this.renderAppShell();
@@ -665,12 +673,14 @@ class DebrisGameApp {
         this.stageEl,
         this.state,
         () => {
+          applyAccessibilityDocumentAttrs(getAccessibility(this.state));
           this.save();
           this.mountScreen('settings');
         },
         () => {
           localStorage.removeItem(SAVE_KEY);
           this.state = createFreshState();
+          applyAccessibilityDocumentAttrs(getAccessibility(this.state));
           sfx.setAudioSettings(this.state.audioVolume ?? 0.75, Boolean(this.state.audioMuted));
           this.mountScreen('builder');
           this.playOpeningIncident();
