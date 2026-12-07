@@ -1,143 +1,89 @@
 # DebrisGame — Design Notes
 
-*Working title. Living design notes capturing our gameplay, physics, and progression plan.*
+*Working title. Living architecture & design reference documenting the game's physics, progression, feedback loops, and accessibility systems.*
 
 ---
 
 ## 1. Core Gameplay Loop
 
-1. **Build (Hybrid Blueprint Bench):** Assemble a craft from the **Rocket Set** + **Collector/Structure Set**, braced with point-to-point trusses and material/thickness panels.
-2. **Plan the Flight (Interactive Flightplan):** On the orbital map, guide your planned path — choose orbital ring(s) to stay in (e.g., staying in the lowest ring for a full pass), mission arc length, and target landing zone. Live calculations show **required fuel vs. fuel reserve/excess** for your current craft.
-3. **Launch & Active Physics Flight (~60–120 s per manual run):** Fly manually with `W/S` throttle and `A/D` rotation, keeping speed inside a healthy envelope while aiming mouse-controlled tools (starting with a basic kinetic gun) and physically catching debris with cork pads, scoops, and structures.
+1. **Build & Stress-Test (Hybrid Blueprint Bench):** Assemble a craft from collapsible **Rocket** + **Collector/Structure** part groups, braced with point-to-point trusses and variable-thickness material panels (`Cork`, `Aluminum`, `Steel`, `Silica Aerogel`, `Whipple Shield`). Inspect live **Joint Stress Heatmaps**, run a free **Pad Shake Test**, save multiple specialized craft to the **Hangar**, or exchange validated **`DG1:...` Blueprint Share Codes**.
+2. **Plan the Flight (Interactive Flightplan):** On the orbital map, guide your planned path — choose target orbital shell (`VLEO`, `LEO`, `SSO-X`, `MEO`, `GEO`), orbit loop count, and target surface landing zone. Live telemetry compares **required Δv vs. reserve/excess**, highlights active Contracts & `★` Museum Relics in the targeted ring, and tracks persistent **Ring Cleanup %**.
+3. **Launch & Active Physics Flight (~60–120 s per manual run):** Launch under **Guidance Autopilot (`[G]`)** or full manual (`W/S` throttle, `A/D` rotation, `[Space]` Tactical Pause, `[Shift]` `0.25×` Precision Slow-Mo). Overloaded unbraced wide wings can snap during high-G liftoff unless braced with trusses or throttled gently.
 4. **Dispose or Haul Home:**
-   - **Destroy / De-orbit:** Vaporize tiny flecks or impart real retrograde momentum to push small/medium debris into an ejection/re-entry orbit for **Cleanup Bounties**.
-   - **Capture & Return:** Embed small debris in cork/aerogel or trap chunks in scoops/bays and haul them back for **Salvage Value**, **Research Points**, and unique **Catalog Object bonuses/stories**.
-5. **Guided Re-entry & Touchdown:** Follow the flightplan guideline (or dip off-line and use the return-to-line arrow to rejoin) toward your chosen landing zone, compensating for gained cargo mass and remaining fuel.
-6. **Recovery, Research & Fleet Expansion:** Earn cash & research scaled by landing zone and integrity, unlock new parts/materials/tools, and eventually build secondary Launch Sites that autonomously replay your proven human-flown runs.
+   - **Destroy / De-orbit:** Vaporize tiny flecks with Kinetic Cannons or zero-ammo Laser Ablation Nudgers, push scrap retrograde into re-entry, deploy inflatable **Drag-Sails (`[V]`)**, or sling debris into atmospheric decay for **Cleanup Bounties** and Discovery entries.
+   - **Capture & Return:** Embed micro/small debris in cork/aerogel, stabilize tumbling derelicts with **Capture Nets (`[N]`)**, reel & secure compact salvage with **Cable Harpoon Winches** or **Magnetic Tractor Beams**, and affix large artifacts onto **Mag-Lock Salvage Clamps** for **Salvage Value**, **Research Points**, and permanent **Orbital Heritage Museum** exhibits.
+5. **Post-Flight Debrief, Catch Map & Gazette:** Review itemized payouts, per-fixture refurbishment refunds, and a schematic **Post-Flight Catch Map** showing caught grain/fragment counts per panel, bounced escape deflection vectors, sheared parts, and a targeted Builder Note. Read and export (as a 960×640 PNG) each mission's reactive front page of **The Orbital Gazette**.
+6. **Research, Contracts & Autonomous Fleet:** Spend Cash & RP across the 19-node linked **Tech Tree** (with Field-Data RP discounts for in-flight feats), complete launch-window Contracts, and build secondary **Autonomous Launch Sites** that dispatch your actual blueprinted craft concurrently alongside manual flights.
 
 ---
 
 ## 2. Physics-First Simulation & Scalable World
 
-Physics is the heart of the game — collisions, momentum transfer, torque, recoil, containment, and orbital motion are all real simulated mechanics rather than abstract stat rolls.
+Physics is the core of every decision — collisions, momentum transfer, torque, recoil, structural G-load bending, containment, and orbital motion are all simulated rather than abstracted.
 
-### Scale Settings (Compact Default → Optional Earth Scale)
-- **Default Preset (Snappy Arcade-KSP Scale):** Compact planet and orbital shells tuned for crisp **60–120 second** manual launches with strong visual readability.
-- **Configurable Scale Settings:** Planet radius, gravity, atmosphere height, and shell radii are fully configurable — including a **1:1 Earth-scale preset** (paired with higher time-warp).
-- **Floating-Origin Architecture (Key Technical Rule):** To keep physics rock-solid from compact scale all the way to Earth scale (6,371 km) without floating-point jitter:
+### Scale Settings (Compact Default → 1:1 Earth Scale)
+- **Default Preset (Compact Arcade-KSP):** Tuned for snappy **60–120 second** manual launches with strong visual readability.
+- **Configurable Scale Settings:** Planet radius, surface gravity, atmosphere height, and shell radii are fully configurable — including **Extended Compact** and **1:1 Earth Scale (6,371 km)** with scaled propulsion and higher time-warp.
+- **Floating-Origin Architecture:**
   - Orbital positions and gravity integration run in `float64` planet-centered coordinates.
-  - Rigid-body collisions, torque, impacts, and rendering run in a **craft-centered local meter frame** (`planck-js` / Box2D-style solver) synced with nearby debris bodies.
+  - Rigid-body collisions, torque, impacts, and craft rendering run in a **craft-centered local meter frame** (`planck` Box2D solver) synced with promoted nearby debris bodies.
 
-### Core Physics Interactions
-- **Real Momentum & Torque:** Every debris impact transfers linear impulse and off-center rotational torque to the craft; trapping heavy debris shifts your center of mass and delta-v.
-- **Gun Recoil & Mass-Ratio Physics:** Firing the basic kinetic gun imparts real recoil on the craft and real impulse on hit debris:
-  - *Tiny debris (1 mm–1 cm):* Shattered/vaporized cleanly.
-  - *Slightly larger debris (1 cm–10 cm):* Knocked onto a new orbit — shooting retrograde pushes it into a decaying ejection trajectory; sloppy shots can knock it higher!
-  - *Large derelicts (boosters, dead satellites):* Too massive for the starter gun to meaningfully budge — pellets visibly spark/ping off with negligible orbit change.
-- **Material & Cork Capture Physics:** Thick **cork panels** physically absorb low-to-moderate energy micro-debris on impact (visually embedding flecks and adding tiny mass while gradually wearing down cork thickness), whereas hard impacts on thin metal panels ricochet or puncture.
-- **Geometric Containment:** Scoops, funnels, and hinged cages trap debris because of actual physical walls and collision geometry.
+### Structural Stress & Core Physics Interactions
+- **Bench Joint Stress & Liftoff Pad Collapse:** `computeJointStressReport()` evaluates part seams and cantilevered panels against scale-invariant launch G-load (`rawThrust / (wetMass * g0)`) and outboard lever arm, with truss triangulation dramatically cutting bending moments. This exact stress map feeds both the Builder's **Stress Overlay** / **Shake Test** and `FlightSimulation`'s powered liftoff G-load shear check — creating distinct viable archetypes (*Gentle Wide-Wing Sweepers* vs. *Truss-Braced High-TWR Interceptors*).
+- **Real Momentum, Torque & Connectivity:** Every debris impact transfers linear impulse and off-center rotational torque; clamping heavy derelicts shifts CoM and inertia. Severing a root segment detaches disconnected downstream fixtures and scatters their captured particles unless braced via an alternate truss path.
+- **Material Capture & Wear:** Thick **Cork** and **Silica Aerogel** physically embed low-to-moderate relative speed micro/small debris and sweep ambient orbital micro-dust while visibly eroding HP (triggering realistic refurbishment costs on landing). Thin **Aluminum/Steel** funnels guide or ricochet scrap; **Whipple Shields** vaporize incoming hypervelocity bolts.
+- **Speed Envelope & Thermal Overload:** Exceeding the safe orbital speed envelope or plunging steeply into atmosphere builds thermal stress (mitigated by **Ablative Heat Shields** and Ceramic Coating passives). With the optional **Thermal Overspeed Auto-Brake** assist enabled, cutting throttle (`[X]`) progressively bleeds excess velocity back into the safe band; disabling the assist enforces pure Newtonian speed management.
+- **Engine Audio & Dry Tanks:** `effectiveThrottle` drops to `0` immediately whenever propellant hits `0 kg` or no active engines remain, silencing engine rumble cleanly while preserving atmospheric wind ambience.
 
 ---
 
-## 3. Interactive Flightplan, Controls & Staging
+## 3. Controls, Camera, Staging & Assists
 
-### Pre-Flight Flightplan Editor
-- Before launch, players shape their mission path directly on the orbital map:
-  - Choose target orbital shell(s) (e.g., hug the lowest ring the whole flight, climb-and-dip, or sub-orbital skim).
-  - Choose orbit duration / pass arc and select a target surface **Landing Zone**.
-  - Live **Fuel & Δv Gauge** compares flightplan requirement against the craft's propellant, clearly displaying **fuel reserve / excess** available for off-line detours, cargo mass penalties, and correction burns (or warning if fuel falls short of the chosen pad).
+### Flight Controls & Time Control
+- **`W / S` (`Z` Max / `X` Cut) & `A / D`:** Manual throttle & rotation with crisp SAS angular damping (`[F]`). Manual keys temporarily override Guidance Autopilot (`[G]`), and `[X]` holds override long enough for deliberate coasting or thermal cool-down.
+- **`Space` (Tactical Pause) & `Shift` (`0.25×` Precision Slow-Mo):** Pause anytime to plan a maneuver or inspect radar; hold (or tap in Toggle mode) `Shift` for precision aiming and docking.
+- **Mouse & Tool Keys:** Aim **Kinetic Cannons / Laser Ablation Nudgers (`LMB`)**, **Magnetic Tractor Beam / Cable Harpoon Winch (`RMB` / `[E]`)**, **Mag-Clamp Release (`[J]`)**, **Drag-Sail (`[V]`)**, **Capture Net (`[N]`)**, **Chute (`[P]`)**, **Next Stage (`[B]`)**, and **Target Lock (`[T]`)**.
+- **Staging Modes:** **Simple Mode** (default — automatic ascent/chute choreography) and **Advanced Mode** (KSP-style stage assignment & inline decouplers).
 
-### Manual Flight Controls
-- **`W / S` — Throttle & Speed Envelope:** Maintaining speed inside a target range is active gameplay:
-  - **Too fast:** Risk losing control/craft to hypervelocity impacts, thermal stress, or overshooting the orbital corridor.
-  - **Too slow:** Premature decay, missing the chosen landing site.
-- **`A / D` — Rotation:** Point scoops/cork pads into the debris stream, counteract impact spin, align burns.
-- **Fuel Management:** Monitor propellant (and tool ammo/power) continuously as extra captured mass lowers acceleration.
-- **Guideline & Return Arrow:** Your pre-planned flightplan renders as a live guideline. Deviating off-line to dodge or chase rare objects is encouraged; a directional **return-to-line arrow** guides you back whenever you want to rejoin your landing approach.
-- **Mouse — Directional Tools & Abilities:** Aim and fire turrets/guns, harpoons, nets, magnet cones, drag-sail taggers, or laser brooms independently of craft thrust.
-
-### Staging Modes
-- **Simple Mode (Default):** Streamlined staging so early and casual flights stay focused on contraption design and debris cleanup.
-- **Advanced Mode:** Full manual KSP-style stage configuration (custom stage order, decouplers, multi-stage boosters, jettisonable scoops/tanks).
+### Accessibility & Flight Assists Suite
+Every assist is optional and tweakable anytime in **Settings** (with **Relaxed Assisted**, **Standard**, and **Full Manual** presets that never overwrite an active Reduced Motion preference, and persist across Campaign Resets):
+- **Auto-Grab Assist (`[U]`):** Cable Harpoon and Magnetic Tractor automatically acquire, reel in, and secure manageable targets smaller than the ship. Manual `[RMB]` release still evaluates sling-to-re-entry trajectories and applies a cooldown so Auto-Grab never snatches released or `[J]`-ejected objects back.
+- **Auto-Sail / Auto-Net Assist:** Automatically deploys Drag-Sails or Capture Nets directly onto triggering Conjunction derelicts or fast-tumbling `★` relics in range.
+- **Auto-Slow on `★` Relic / Conjunction Approach:** Brief `0.5×` slow-motion window (3 s, zero sudden camera zoom) when a featured relic or conjunction enters capture range.
+- **Flight Start Defaults & Thermal Auto-Brake:** Individual toggles for starting flights with Guidance `[G]`, SAS `[F]`, Auto-PD `[C]`, and Thermal Auto-Brake enabled or disabled (`Full Manual` disables all of them).
+- **Visual, Motion & Comfort Controls:** **Simple Flight HUD**, **Camera Shake (`0%–100%`)**, **Reduced Motion** (suppresses shake, sudden camera zoom lunges/pans, and pulsing shockwave rings while preserving helpful slow-mo reaction time), **5 Colorblind & High-Contrast Palettes**, **Text / UI Scale (`90%–125%`)**, **High-Legibility Sans Telemetry**, **Visual Audio Cues / Sound Captions**, **Hull & Landing Forgiveness (`50%–150%`)**, and merged shear/cargo-loss alert toasts.
 
 ---
 
-## 4. Hybrid Craft Builder & Starter Kit
+## 4. Debris Ecosystem, Teaching Relics, ~80k Catalog & Kessler Risk
 
-### Part Sets & Controlled Freeform Tools
-1. **Rocket Parts Set:** Command pods/avionics, fuel tanks, thrusters/boosters, RCS, decouplers, heat shields, parachutes, landing legs — providing clean **hardpoint attachment points**.
-2. **Collector & Structure Set:** Cork pads, aerogel blocks, scoop doors/hinges, cargo cages, sealed waterproof bays, Whipple armor, basic kinetic gun, electromagnets, nets, tether harpoons, drag sails, laser brooms.
-3. **Controlled Freeform Engineering:**
-   - **Point-to-point truss supports** between any two valid anchor points.
-   - **Shaped panels / scoops** anchored between valid points with **material** and **thickness** choices (trading mass/cost against durability, capture absorption, and ricochet behavior).
-
-### Bootstrap Free Craft & Starting Loadout
-- **Bootstrap Subsidy Craft (Always Free if Broke):** A bare-bones starter rocket so a player who loses everything can never soft-lock — just enough performance to scrape early cash and rebuild.
-- **Starter Loadout Concept:**
-  - Simple rocket core + thruster + basic chute/legs
-  - **Thick Cork Nose / Capture Pads** to physically catch and embed small 1 mm–10 cm debris
-  - **Basic Kinetic Gun** (mouse-aimed) to destroy tiny flecks or knock slightly larger debris into de-orbit/ejection paths (ineffective against heavy derelicts).
+- **Ambient Dust & Micro/Small Debris (1 mm – 10 cm):** Procedural particles tracking mass, material, and velocity; sweep into cork/aerogel, test scoop geometry, and erode exposed pads.
+- **Early Teaching Relics (`First-Steps Gallery`, `EDU-0001`–`EDU-0004`):**
+  - `EDU-0001` **First Orbital Dust Jar** — unfailable first-flight exhibit introducing sweeping & returning (foreshadowing the Moon Dust Easter Egg).
+  - `EDU-0002` **Marked Vanguard Paint Fleck** — phase-aligned ~105 m ahead and slightly off-corridor in VLEO so a gentle course nudge embeds it straight into cork (serves as the opening zero-tech Museum contract).
+  - `EDU-0003` **Battle-Worn Cork Pad** — awarded upon returning a visibly eroded cork pad (`<55%` HP) to teach abrasion & refurbishment.
+  - `EDU-0004` **Self-Salvaged Wreck Fragment** — awarded when cleaning up your own `PLY-####` wreck, plaque-mounted with the original *Orbital Gazette* front-page headline from when the craft was lost.
+- **~80,000 Seeded Catalog Objects & 20+ Curated Relics:** Deterministic catalog entries plus curated historical space-debris artifacts and comical orbital oddities with educational facts, Curator notes, and SVG silhouettes.
+- **Player-Created Debris (`PLY-####`) & Conjunction Cascades:** Stranded or shattered craft persist in orbit with their originating mission headline and can fragment if struck until cleaned up. Dynamic **Conjunction Alerts** reward intercepting converging pairs before Kessler cascades erupt.
 
 ---
 
-## 5. Debris Ecosystem, ~80k Catalog & Self-Inflicted Kessler
+## 5. Progression, Contracts, Tech Tree & Autonomous Fleet
 
-### Small / Untracked Debris (1 mm – 10 cm)
-- High-count procedural particles tracking **weight/mass, material, and velocity**.
-- Provide bulk bounty/scrap income, embed into cork/aerogel, test funnel geometry, and erode weak surfaces at high speed.
-
-### Large Tracked Objects (~80,000 Seeded Catalog IDs)
-- Every larger object carries a **unique Catalog ID**, object class (*booster debris*, *weather relay*, *fairing half*, *payload adapter*, *lost tool*, *vintage probe*), unique bonus/research reward, and a short discovery story logged upon de-orbit or recovery.
-
-### Player-Created Debris (`PLY-####`) & Kessler Compounding
-- Lost, broken, or stranded player craft **remain in orbit** with their own Catalog IDs!
-- Crucially, stranded player craft can themselves be **struck by other debris and fragmented**, spawning fresh clouds of shrapnel and compounding the orbital hazard until you clean up your own mess (or salvage it back!).
-
----
-
-## 6. Orbital Shells, Surface Zones & Multi-Site Automation
-
-### Orbital Shell Progression (Tunable Sizes)
-1. **VLEO Dust Band** — Low altitude, gentle relative speeds, natural drag decay; ideal for starter cork pads & basic guns.
-2. **LEO Comm Ring** — Denser 1 mm–10 cm shrapnel + booster debris; rewards custom scoops, trusses, and aerogel.
-3. **Cross-Orbit / Shrapnel Belt** — High relative velocities; demands Whipple shielding, careful speed-envelope flying, and stronger capture tools.
-4. **MEO Derelict Belt** — Heavy dead satellites & tumbling stages; requires grapples, tethers, drag sails, or multi-stage rigs.
-5. **GEO Graveyard** — High delta-v, high-value rare catalog objects, precision fuel & return planning.
-
-### Surface Landing Zones
-- **Home Spaceport / Launch Sites:** Top salvage value, minimal recovery cost, intact parts reusable.
-- **Plains / Friendly Land:** Small recovery haul fee.
-- **Open Ocean:** Higher ship recovery cost + saltwater penalty unless sealed bays are used.
-- **Mountains / Polar:** High extraction cost + rough touchdown risk.
-- **Restricted / Populated:** Fines for uncontrolled debris drops.
-
-### Progression & Multi-Launch-Site Automation
-- **Drivers:** Shell cleanliness & Kessler risk meter, rotating contracts (bulk quotas + targeted Catalog ID missions), R&D part/material tree.
-- **Additional Launch Sites:** Unlockable around the planet ring **only after** the player has craft capable of surviving autonomous launches. Each extra site can be assigned a proven human-flown blueprint/flightplan and will autonomously launch and repeat that mission in the background.
+- **5 Orbital Shells:** `VLEO Dust Band` → `LEO Comm Ring` → `Cross-Orbit Shrapnel Belt (SSO-X)` → `MEO Derelict Belt` → `GEO Graveyard`. Persistent **Ring Cleanup %** visibly thins ambient debris and softens outer hazards as you push each shell toward `80%`.
+- **Surface Landing Zones:** `Home Spaceport` (top salvage, minimal recovery fee, high per-fixture reuse), `Plains`, `Open Ocean` (saltwater penalty unless using a Sealed Cargo Bay), `Mountains`, and `Restricted Metro` (impact fines).
+- **Launch-Based Contracts:** Rotating Agency (`5 launches`) and Museum (`6 launches`) contracts decrement only on completed missions (never by wall-clock timestamps while tabs are closed) with zero failure penalty.
+- **19-Node Linked Tech Tree (5 Tiers × 4 Branches):**
+  - *Capture Branch:* Cable Harpoon Winch → Magnetic Tractor Beam & Capture Net → Mag-Lock Clamps & Drag-Sail Pod → Dual Mag-Lock Rack.
+  - *Materials Branch:* Reinforced Cork & Bulkheads → Ablative Heat Shield & Silica Aerogel → Sealed Recovery Bay → Whipple Hypervelocity Armor.
+  - *Propulsion Branch:* High-Capacity Tanks & RCS → Valkyrie Vacuum Bell & Inline Decouplers → Hall-Effect Ion Thruster → Titan Heavy Booster & Jumbo Tank.
+  - *Defense & Fleet Branch:* Recovery Logistics → Laser Ablation Nudger & Rotary PD → Deep-Space Telemetry Radar → Autonomous Fleet Avionics (unlocks secondary launch pads running your actual blueprinted craft live in orbit!).
+  - **Field-Data Research Goals:** In-flight feats (first safe landing, wearing through cork, harpoon catch, surviving a thermal warning, averting a conjunction) grant 20–30% RP discounts on matching Tech Tree nodes.
 
 ---
 
-## 7. Visual Direction & Tech Stack
+## 6. Architecture, Security & Verification
 
-- **Aesthetic:** Clean schematic / technical vector blueprint (dark slate background, crisp vector lines, speed-band HUD, guideline spline + return arrow, material-coded hatching/thickness).
-- **Generative SVG Assets:** Procedural SVG generators for all parts, trusses, material panels, debris silhouettes, and surface markers.
-- **Browser Stack:** TypeScript + Vite + HTML5 Canvas (crisp schematic rendering + procedural SVG sprites) + `planck-js` (Box2D rigid-body physics in craft-local frame) paired with a `float64` orbital integrator.
-
----
-
-## 8. Proposed v0.1 Playable Prototype Slice
-
-Goal: Get the **core physics joy** playable in the browser fast (before building the full tech tree or multi-site automation):
-
-1. **Tunable Compact Planet & 2 Orbital Shells (VLEO + LEO)** with surface landing zones (Spaceport, Plains, Ocean, Mountains) and a Scale Settings panel (Compact default + Earth-scale toggle to validate floating-origin early).
-2. **Hybrid Blueprint Builder (Starter Set):**
-   - Rocket parts: Pod, Fuel Tank, Main Engine, Chute, Landing Legs.
-   - Collector/Structure: Thick Cork Pad, Basic Kinetic Gun, Angled Scoop Wall.
-   - Freeform tools: Point-to-point Truss + Material/Thickness Panel (`Aluminum`, `Steel`, `Cork`).
-   - Free Bootstrap preset button.
-3. **Interactive Flightplan Overlay:** Pick ring + arc length + landing zone, inspect live **Fuel Required vs. Excess Margin**, hit Launch.
-4. **Active Physics Flight (`WASD` + Mouse):**
-   - Floating-origin `float64` orbit + `planck-js` rigid-body collisions, impact torque, cork embedding, scoop funneling, and mouse-aimed kinetic gun with real recoil + mass-ratio impulse on debris.
-   - Speed-envelope HUD, fuel gauge, live flightplan guideline + off-line return arrow, time-warp.
-   - Mix of lightweight micro-debris + seeded Catalog ID larger objects (`OBJ-#####`) + crashed player ships persisting as `PLY-####` debris that can fragment on impact.
-5. **Landing & Payout Loop:** Touchdown zone detection → itemized payout (`Bounties + Salvage + Catalog Bonuses - Recovery Cost`) → Cash & Research + 2–3 unlockable parts/materials to feel the incremental loop!
+- **Tech Stack:** TypeScript + Vite + HTML5 Canvas + procedural SVG asset generators + `planck` Box2D solver + procedural Web Audio synthesizer.
+- **Blueprint Share Code Security (`DG1:...`):** Strict own-property validation against `PARTS` and `PANEL_MATERIALS`, finite coordinate and element-count bounds, name sanitization on decode & save hydration, and full HTML escaping (`escapeHtml`) across all UI views.
+- **Automated Test Suite (`src/game/simulation.test.ts`):** 54 Vitest tests covering orbital mechanics, 1:1 Earth-scale floating origin, structural connectivity & pad collapse, cork/aerogel capture & wear, Catch Map bounce recording, `EDU-0002` VLEO phase alignment, Tech Tree prerequisites & discounts, launch-based contracts, Harpoon/Laser/Net/Tractor/Mag-Clamp tools, Auto-Grab & Auto-Deploy assists, blueprint code security, autonomous fleet runs, and reactive *Orbital Gazette* generation.

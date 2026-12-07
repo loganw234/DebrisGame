@@ -2,7 +2,7 @@
 
 > *"The important thing is that the debris comes down. Ideally with the spacecraft."* — Ground Control
 
-A 2D browser-based physics orbital-cleanup game combining KSP-style modular & freeform craft construction, interactive orbital flightplanning, floating-origin Box2D debris physics, real-world space-history museum curation, autonomous blueprinted fleets, and a reactive newspaper that prints front-page headlines and telephoto snapshots from your actual flights.
+A 2D browser-based physics orbital-cleanup game combining KSP-style modular & freeform craft construction, structural joint stress & pad shake testing, interactive orbital flightplanning, floating-origin Box2D debris physics, post-flight catch maps, real-world space-history museum curation, autonomous blueprinted fleets, a full accessibility & assists suite, and a reactive newspaper that prints shareable front-page headlines and telephoto snapshots from your actual flights.
 
 **Play Live (GitHub Pages):** https://loganw234.github.io/DebrisGame/
 
@@ -12,15 +12,15 @@ A 2D browser-based physics orbital-cleanup game combining KSP-style modular & fr
 
 ## Visual Tour
 
-### The Incident & Reactive Orbital Gazette
-Every new campaign opens with a 60 fps animated control-room incident—one tipped coffee mug on the satellite tracking console triggers a global Kessler cascade—and every mission thereafter prints a reactive front page of **The Orbital Gazette** with a zoomed telephoto snapshot captured live from your flight.
+### The Incident & Shareable Orbital Gazette
+Every new campaign opens with a 60 fps animated control-room incident—one tipped coffee mug on the satellite tracking console triggers a global Kessler cascade—and every mission thereafter prints a reactive front page of **The Orbital Gazette** with a zoomed telephoto snapshot captured live from your flight. Export any front page as a crisp **960×640 archival PNG** with one click (`Save Front Page (PNG)`).
 
 | Opening Coffee-Mug Cascade | Post-Mission Orbital Gazette |
 | :---: | :---: |
 | ![Coffee Mug Incident](docs/media/coffee_mug_intro.png) | ![The Orbital Gazette](docs/media/orbital_gazette.png) |
 
-### Hybrid Blueprint Bench (Mirror Symmetry & Freeform Scoops)
-Snap rocket parts, fuel tanks, chutes, cannons, Mag-Lock clamps, and Drag-Sail pods onto flush hardpoints with machined interstage collars—then brace custom point-to-point trusses and variable-thickness capture/armor panels (`Cork`, `Aluminum`, `Steel`, `Silica Aerogel`, `Whipple Shield`) using **`[X]` Mirror Symmetry** and the multi-craft **Blueprint Hangar**.
+### Hybrid Blueprint Bench (Joint Stress, Shake Test & Share Codes)
+Snap rocket parts, fuel tanks, chutes, cannons, harpoons, lasers, nets, heat shields, Mag-Lock clamps, and Drag-Sail pods onto flush hardpoints with machined interstage collars—then brace custom point-to-point trusses and variable-thickness capture/armor panels (`Cork`, `Aluminum`, `Steel`, `Silica Aerogel`, `Whipple Shield`) using collapsible part groups, **`[X]` Mirror Symmetry**, live **Joint Stress Heatmaps**, a free **`Shake Test`** on the bench, a multi-craft **Blueprint Hangar**, and copy-paste **`DG1:...` Blueprint Share Codes**.
 
 ![Blueprint Bench with Mirror Symmetry](docs/media/blueprint_bench.png)
 
@@ -29,8 +29,8 @@ Drag around the planet ring to pick a landing zone (`Home Spaceport`, `Plains`, 
 
 ![Interactive Flightplan Map](docs/media/flightplan_map.png)
 
-### Floating-Origin Orbital Physics & Impact Slow-Mo Cam
-Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisions: micro-dust embeds into cork and aerogel, point-defense cannons recoil realistically, heavy scrap physically shears unarmored wings in slow motion, and stranded ships stay in orbit as `PLY-####` hazards until recovered.
+### Floating-Origin Orbital Physics, Impact Slow-Mo & Post-Flight Catch Map
+Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisions: micro-dust embeds into cork and aerogel, point-defense cannons recoil realistically, unbraced mega-wings collapse under real high-G liftoff loads, heavy scrap shears unarmored wings in slow motion, stranded ships stay in orbit as `PLY-####` hazards until salvaged, and every Mission Debrief draws a schematic **Post-Flight Catch Map** highlighting what each panel caught, where debris bounced off and escaped, and what to tweak next.
 
 ![Mid-Orbit Impact Slow-Mo Clip](docs/media/gameplay_impact.gif)
 
@@ -40,21 +40,29 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
 
 ## Key Features
 
-- **Guided Onboarding Flow:** Fresh runs (`?fresh=1` or Reset Campaign) walk players step-by-step through assembling the free **\$0 Bootstrap Cork-Dart**, taking a 3-stop spotlighted tour of the **Flightplan Map**, and flying a hands-free **Autopilot** first orbit before unlocking the full workbench and menus.
+- **Guided Onboarding & Teaching Relics:**
+  - Fresh runs (`?fresh=1` or Reset Campaign) walk players step-by-step through assembling the free **\$0 Bootstrap Cork-Dart**, taking a 3-stop spotlighted tour of the **Flightplan Map**, and flying a hands-free **Autopilot** first orbit before unlocking the full workbench and menus.
+  - **First-Steps Gallery (`EDU-0001`–`EDU-0004`):** Four milestone relics each teach one core verb—**First Orbital Dust Jar** (*Sweep & Return*), **Marked Vanguard Paint Fleck** (*Course Nudge* in VLEO, requiring zero extra tech), **Battle-Worn Cork Pad** (*Wear & Refurbish*), and **Self-Salvaged Wreck Fragment** (*Clean Your Own Mess*, displayed alongside the original *Orbital Gazette* headline from when you lost it).
 - **Modular + Freeform Craft Builder:**
-  - Rocket & Collector part catalogs, centered tank side hardpoints, live Center of Mass indicator, **Simple vs. Advanced Staging**, LMB subtree dragging, RMB delete/deselect, **`[X]` Mirror Symmetry**, and **Saved Blueprint Hangar**.
+  - Collapsible Rocket & Collector part groups, centered tank side hardpoints, live Center of Mass indicator, **Simple vs. Advanced Staging**, LMB subtree dragging, RMB delete/deselect, **`[X]` Mirror Symmetry**, and **Saved Blueprint Hangar**.
+  - **Bench Joint Stress & Pad Shake Test:** Color-coded joint stress overlay scaling with thrust-to-weight (`launchG`) and cantilever width—rewarding both *Gentle Wide-Wing Sweepers* and *Truss-Braced High-TWR Interceptors*. Run a free 2.2 s **Shake Test** before paying to launch; overloaded unbraced wings also physically shear under high-G liftoff in flight.
+  - **Shareable Blueprint Codes (`DG1:...`):** One-click **Copy Code** / **Import Code** with strict part/material validation, HTML sanitization, R&D unlock checking, and overwrite confirmation.
 - **Orbital Flight, Salvage & Rendezvous Tools:**
-  - **Guidance Autopilot (`[G]`)** & **SAS (`[F]`)** with instant manual `W/S/A/D` override.
+  - **Guidance Autopilot (`[G]`)**, **SAS (`[F]`)**, **Tactical Pause (`[Space]`)**, and **0.25× Precision Slow-Mo (`[Shift]`)** with instant manual `W/S/A/D` override and optional thermal overspeed auto-braking on throttle cut (`[X]`).
   - **Target Lock (`[T]`)** or click-to-lock on Map with rendezvous distance, closing speed, and screen-edge guidance chevrons.
-  - **Auto Point-Defense Kinetic Cannon (`[C]` / `LMB`)**, **Magnetic Tractor Beam (`RMB` / `[E]`)**, **Mag-Lock Salvage Clamps (`[J]`)**, and **De-Orbit Drag-Sails (`[V]`)**.
-  - **Dynamic Conjunction Alerts:** intercept converging derelicts before countdown expires for bonus payouts and cleanup progress.
-  - **Lethal Outer Rings:** `SSO-X`, `MEO`, and `GEO` shred unarmored starter craft until you upgrade to Whipple Shields, Reinforced Bulkheads, and Rotary Point-Defense.
+  - **Progressive Capture & Defense Arsenal:** Auto Point-Defense Kinetic Cannon (`[C]` / `LMB`), **Mechanical Cable Harpoon Winch** (Tier 1 tethered reel & small-item securing), **Zero-Ammo Laser Ablation Nudger** (Tier 2 continuous optical beam), **Weighted Kevlar Capture Net (`[N]`)**, **Magnetic Tractor Beam (`RMB` / `[E]`)**, **Mag-Lock Salvage Clamps (`[J]`)**, **De-Orbit Drag-Sails (`[V]`)**, **Ablative Heat Shield**, and **Hall-Effect Ion Thruster**.
+  - **Post-Flight Catch Map:** Every debrief draws your exact craft with caught grain/fragment counts per panel, dashed deflection vectors where debris bounced and escaped, sheared segment callouts, and an actionable **Builder Note**.
+  - **Dynamic Conjunction Alerts & Lethal Outer Rings:** Intercept converging derelicts before countdown expires for bonus payouts, and armor up with Whipple Shields, Bulkheads, and Rotary Point-Defense before tackling `SSO-X`, `MEO`, and `GEO`.
 - **~80,000 Tracked Catalog Objects & Orbital Heritage Museum:**
-  - Force tracked objects into re-entry or orbital exit for bounties & Discovery entries, or bring them home intact on a **Mag-Lock Clamp** to exhibit 20+ real-world space-history artifacts and comical orbital oddities—complete with educational plaques, Curator notes, and acquisition grants.
-- **Linked 4-Column Tech Tree & Blueprinted Autonomous Fleet:**
-  - Research prerequisite branches up to Tier 3 **Autonomous Fleet Avionics**, build secondary launch pads, and dispatch **your actual blueprinted craft** into any human-proven orbital band—launching live alongside every manual flight (marked on radar so you can avoid mid-air collisions!).
-- **Selectable Contracts Board:** Pick from rotating Agency & Museum offers with 1-hour realtime expiration and zero penalty for expiration or dismissal.
-- **Reactive Story Arc & Soundscape:** Full campaign arc from the Coffee-Mug Incident through clearing all 5 orbital shells (plus a subtle far-outskirts Easter Egg), procedural Web Audio soundscape with Master Volume & Mute controls, and tunable world scale from snappy 60–120 s Compact orbits up to **1:1 Earth Scale (6,371 km)**.
+  - Force tracked objects into re-entry or orbital exit for bounties & Discovery entries, or bring them home intact on a **Mag-Lock Clamp** (or winched recovery bay for compact relics) to exhibit 20+ real-world space-history artifacts and comical orbital oddities—complete with educational plaques, Curator notes, and acquisition grants.
+- **19-Node Linked Tech Tree, Field-Data Goals & Autonomous Fleet:**
+  - 5-tier × 4-branch prerequisite tree (*Capture*, *Materials*, *Propulsion*, *Defense & Fleet*) with **Field-Data RP Discounts** earned by completing in-flight engineering feats, fleet-wide passive upgrades, and Tier 4 **Autonomous Fleet Avionics** to build secondary launch pads that dispatch **your actual blueprinted craft** live alongside manual flights.
+- **Launch-Based Contracts Board:** Pick from rotating Agency (`5 launches`) & Museum (`6 launches`) offers that expire only by completed launches—never by wall-clock time while away—with zero penalty for expiration or dismissal.
+- **Accessibility & Flight Assists Suite:**
+  - **3 Quick Presets:** `Relaxed Assisted`, `Standard`, and `Full Manual` (controls flight-start defaults for Guidance, SAS, Auto-PD, Auto-Grab, Auto-Deploy, Auto-Slow, and Thermal Auto-Brake while preserving your Reduced Motion preference).
+  - **Capture & Time Assists:** **Auto-Grab Assist (`[U]`)** for Harpoon & Magnet (ignores objects larger than your ship; respects manual `[RMB]` sling release & `[J]` eject), **Auto-Sail / Auto-Net**, **Auto-Slow (`0.5×`)** on `★` Relic/Conjunction approach, **One-Handed Toggle Slow-Mo**, and **Hull & Landing Forgiveness (`50%–150%`)**.
+  - **Visual & Sensory Comfort:** **Simple Flight HUD**, **Camera Shake slider (`0%–100%`)**, **Reduced Motion** (eliminates shake, sudden camera zoom lunges/pans, and pulsing animations while keeping slow-mo reaction time), **5 Colorblind & High-Contrast Palettes**, **Text / UI Scale (`90%–125%`)**, **High-Legibility Sans Telemetry (Dyslexia-Friendly)**, **Visual Audio Cues / Sound Captions**, and collapsed shear/loss toasts.
+- **Reactive Story Arc, Soundscape & World Scale:** Full campaign arc from the Coffee-Mug Incident through clearing all 5 orbital shells (plus a far-outskirts Easter Egg), procedural Web Audio soundscape with Master Volume & Mute controls, and tunable world scale from snappy 60–120 s Compact orbits up to **1:1 Earth Scale (6,371 km)**.
 
 ---
 
@@ -65,10 +73,13 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
 | **Builder** | `LMB` | Place selected part/truss/panel, or pick up & move a part subtree with empty hand |
 | **Builder** | `RMB` | Delete hovered part/panel/truss, or deselect part in hand on empty space |
 | **Builder** | `R` / `X` / `Esc` | Rotate part 45° / Toggle Mirror Symmetry / Cancel move or tool |
-| **Flight** | `G` / `F` / `C` | Toggle Guidance Autopilot / SAS / Auto Point-Defense |
+| **Builder** | `Stress` / `Shake Test` | Toggle live joint-load heatmap / Run free 2.2 s pad launch-load test |
+| **Builder** | `Copy Code` / `Import Code` | Export or paste shareable `DG1:...` craft blueprints |
+| **Flight** | `Space` / `Shift` | Tactical Pause / `0.25×` Precision Slow-Mo (Hold or Toggle mode) |
+| **Flight** | `G` / `F` / `C` / `U` | Toggle Guidance Autopilot / SAS / Auto Point-Defense / Auto-Grab Assist |
 | **Flight** | `W/S/A/D`, `Z`/`X` | Manual throttle & rotation override, Max (`Z`) / Cut (`X`) throttle |
-| **Flight** | `LMB` / `RMB` or `E` | Manual Kinetic Cannon / Magnetic Tractor Beam |
-| **Flight** | `T` / `J` / `V` / `P` | Cycle Target Lock / Release Mag-Clamps / Deploy Drag-Sail / Deploy Chute |
+| **Flight** | `LMB` / `RMB` or `E` | Manual Kinetic Cannon or Laser / Magnetic Tractor or Cable Harpoon |
+| **Flight** | `T` / `J` / `V` / `N` / `P` / `B` | Cycle Target Lock / Release Mag-Clamps / Drag-Sail / Capture Net / Chute / Next Stage |
 | **Flight** | `1`/`2`/`3`, `M`, Scroll, `.` | Close / Sweep / Map camera, zoom, Time Warp |
 
 ---
@@ -78,7 +89,7 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
 ```bash
 npm install
 npm run dev       # play locally at http://localhost:5178 (append ?fresh=1 for isolated fresh run)
-npm test          # run 33 Vitest physics, onboarding, catalog & narrative tests
+npm test          # run 54 Vitest physics, onboarding, security, catalog, assist & narrative tests
 npm run build     # TypeScript check + production Vite bundle (dist/)
 ```
 
