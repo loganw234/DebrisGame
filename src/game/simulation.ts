@@ -23,6 +23,7 @@ import {
 } from './config';
 import {
   computeCraftStats,
+  computeJointStressReport,
   computePartConnections,
   estimateFlightPlan,
   findStructurallyConnectedUids,
@@ -33,6 +34,7 @@ import {
 } from './craftPhysics';
 import { createStarterScoopBlueprint, getUnlockedPassives, PARTS, TechPassives } from './parts';
 import {
+  AccessibilitySettings,
   BounceEscapeEvent,
   CatalogEntry,
   CatchMapSummary,
@@ -105,6 +107,8 @@ export interface CraftFixtureMeta {
   microCount: number;
   smallCount: number;
   bouncedCount?: number;
+  baseLoadPerG?: number;
+  padStressSec?: number;
   storedCargoMass: number;
   broken: boolean;
   stage: number;
@@ -143,6 +147,8 @@ export interface ClampedObject {
   color: string;
   catalog?: CatalogEntry;
   sourceDebrisId: string;
+  originMissionNumber?: number;
+  originHeadline?: string;
   attachedFixture: planck.Fixture;
 }
 
@@ -161,11 +167,14 @@ export interface LiveDebris {
   material: string;
   color: string;
   catalog?: CatalogEntry;
+  originMissionNumber?: number;
+  originHeadline?: string;
   body: planck.Body | null; // promoted to Box2D when inside active bubble
   ejectedCreditGiven: boolean;
   dragSailDeployed?: boolean;
   netted?: boolean;
   laserHeat?: number;
+  autoGrabIgnoreUntilSec?: number;
   removed: boolean;
 }
 
@@ -240,6 +249,7 @@ export interface ImpactFocus {
   remainingRealSec: number;
   durationRealSec: number;
   timeScale: number;
+  suppressCameraLunge?: boolean;
 }
 
 export interface HudToast {
@@ -371,6 +381,12 @@ export class FlightSimulation {
   private bouncedDebrisIds = new Set<string>();
   private autoSlowSeenIds = new Set<string>();
   private lowFuelCueFired = false;
+  private paintFleckAligned = false;
+  private wasManualMagnet = false;
+  private winchCreditedMicro = 0;
+  private winchCreditedSmall = 0;
+  private winchCreditedCatalog = 0;
+  private acc: AccessibilitySettings;
   public paintFleckEmbedded = false;
   public autoDroneCollisions = 0;
   public impactFocus: ImpactFocus | null = null;
@@ -459,7 +475,13 @@ export class FlightSimulation {
     this.mu = getGravitationalParameter(this.scaleCfg);
     this.propulsionScale = getPropulsionScale(this.scaleCfg);
     this.passives = getUnlockedPassives(state.unlockedTechIds);
-    this.autoGrabEnabled = getAccessibility(state).autoGrabEnabled;
+    this.acc = getAccessibility(state);
+    const isGuidedTutorial =
+      state.tutorialStep === 'flight_ignite' || state.tutorialStep === 'flight_watch';
+    this.autoGrabEnabled = this.acc.autoGrabEnabled;
+    this.guidanceEnabled = isGuidedTutorial ? true : this.acc.defaultGuidance;
+    this.sasEnabled = isGuidedTutorial ? true : this.acc.defaultSas;
+    this.autoDefenseEnabled = isGuidedTutorial ? true : this.acc.defaultAutoDefense;
     this.missionNumber = state.missionCount + 1;
 
     const stats = computeCraftStats(this.blueprint, this.scaleCfg, state.unlockedTechIds);
@@ -494,9 +516,15 @@ export class FlightSimulation {
     this.populateAutonomousCrafts();
     this.updatePrediction();
     this.pushToast(
-      `Guidance Autopilot ARMED. Press [G] (or click Auto-Launch) to fly the line hands-free while aiming with Mouse, or press [W/A/D] to override manually.`,
+      this.guidanceEnabled
+        ? `Guidance Autopilot ARMED. Press [G] (or click Auto-Launch) to fly the line hands-free while aiming with Mouse, or press [W/A/D] to override manually.`
+        : `Manual Flight ARMED (Full Manual defaults). Press [W]/[Z] to ignite, [A/D] to steer, or [G] to engage Guidance Autopilot.`,
       'info'
     );
+  }
+
+  public syncAccessibility(): void {
+    this.acc = getAccessibility(this.stateRef);
   }
 
   public toWorld(lx: number, ly: number): { x: number; y: number } {
@@ -694,16 +722,19 @@ export class FlightSimulation {
       this.winchSecuredCatalog.push(d.catalog);
       itemVal = Math.round(d.catalog.salvageValue * mult);
       this.addRingCleanup(d.shellId, 4.5);
+      this.winchCreditedCatalog += 1;
     } else if (d.tier === 'micro') {
       this.microCaptured += 1;
       itemVal = Math.round(18 * mult);
       this.winchSalvageValue += itemVal;
       this.addRingCleanup(d.shellId, 0.55);
+      this.winchCreditedMicro += 1;
     } else {
       this.smallCaptured += 1;
       itemVal = Math.round(44 * mult);
       this.winchSalvageValue += itemVal;
       this.addRingCleanup(d.shellId, 1.15);
+      this.winchCreditedSmall += 1;
     }
 
     this.winchSecuredCount += 1;
@@ -916,6 +947,23 @@ export class FlightSimulation {
 
     this.baseHullHp = Math.max(1, totalHp);
     this.refreshPartSeams();
+
+    // Wire Bench Joint Stress model directly into liftoff physics (base load per Earth-G per fixture!)
+    const stressReport = computeJointStressReport(
+      this.blueprint,
+      this.scaleCfg,
+      this.stateRef.unlockedTechIds
+    );
+    const refG = Math.max(0.5, stressReport.launchG);
+    const loadPerGByUid = new Map<string, number>();
+    for (const j of stressReport.joints) {
+      const perG = j.loadRatio / refG;
+      loadPerGByUid.set(j.uid, Math.max(loadPerGByUid.get(j.uid) ?? 0, perG));
+    }
+    for (const f of this.fixtures) {
+      f.meta.baseLoadPerG = loadPerGByUid.get(f.meta.uid) ?? 0;
+      f.meta.padStressSec = 0;
+    }
   }
 
   private refreshPartSeams(): void {
@@ -1095,11 +1143,12 @@ export class FlightSimulation {
       }
 
       // Cork / Aerogel physical embedding for micro & small debris (including marked Paint Fleck EDU-0002!)
+      const isMarkedFleck = deb.catalog?.catalogId === 'EDU-0002';
       if (
         mat?.captureKind === 'embed' &&
         (deb.tier === 'micro' || deb.tier === 'small') &&
-        craftMeta.embedCount < craftMeta.maxEmbed &&
-        relSpeed <= mat.maxEmbedSpeed * getAccessibility(this.stateRef).physicsTolerance
+        (isMarkedFleck || craftMeta.embedCount < craftMeta.maxEmbed) &&
+        relSpeed <= mat.maxEmbedSpeed * this.acc.physicsTolerance
       ) {
         contact.setEnabled(false);
         const localPt = this.craftBody.getLocalPoint(pt);
@@ -1325,7 +1374,8 @@ export class FlightSimulation {
       }
 
       // 2a-teach. Early Teaching Relic: Marked Vanguard Paint Fleck (EDU-0002)
-      // Spawns slightly off VLEO centerline so nudging your course embeds it right into your cork pad!
+      // Initially phased behind the pad and auto-aligned cleanly ahead of VLEO cruise so nudging
+      // your course off-center reliably embeds it right into your cork pad on every real flight!
       const isGuidedTutorialFlight =
         this.stateRef.tutorialStep === 'flight_ignite' ||
         this.stateRef.tutorialStep === 'flight_watch';
@@ -1335,12 +1385,13 @@ export class FlightSimulation {
         !exhibitedSet.has(PAINT_FLECK_EXHIBIT.catalogId) &&
         !spawnedCuratedIds.has(PAINT_FLECK_EXHIBIT.catalogId)
       ) {
-        const fleckAngle = 0.42;
-        const fleckAlt = Math.min(shell.maxAlt - 12, shell.targetAlt + 16);
+        const fleckAngle = -0.26;
+        const fleckAlt = Math.min(shell.maxAlt - 10, shell.targetAlt + 14);
         const fleckR = R + fleckAlt;
         const fleckV = getCircularSpeed(this.scaleCfg, fleckAlt);
+        const fleckId = `cat_${PAINT_FLECK_EXHIBIT.catalogId}`;
         this.debris.push({
-          id: `cat_${PAINT_FLECK_EXHIBIT.catalogId}`,
+          id: fleckId,
           tier: 'small',
           shellId: 'vleo',
           x: fleckR * Math.sin(fleckAngle),
@@ -1350,7 +1401,7 @@ export class FlightSimulation {
           angle: 0,
           omega: 1.1,
           mass: PAINT_FLECK_EXHIBIT.mass,
-          radius: PAINT_FLECK_EXHIBIT.radius,
+          radius: Math.max(0.36, PAINT_FLECK_EXHIBIT.radius),
           material: 'Vanguard paint fleck',
           color: '#ffe98a',
           catalog: { ...PAINT_FLECK_EXHIBIT },
@@ -1358,6 +1409,12 @@ export class FlightSimulation {
           ejectedCreditGiven: false,
           removed: false,
         });
+        const hasFleckContract = this.stateRef.contracts.some(
+          (c) => !c.completed && c.targetCatalogId === PAINT_FLECK_EXHIBIT.catalogId
+        );
+        if (hasFleckContract && !this.lockedTargetId) {
+          this.lockedTargetId = fleckId;
+        }
       }
 
       // 2b. Seeded unique Catalog ID objects (out of 80,000!)
@@ -1998,21 +2055,33 @@ export class FlightSimulation {
    * Fires a deployable drag-sail onto the nearest untagged large Catalog/Player/Medium derelict
    * within 42 m, forcing it into continuous retrograde decay for immediate De-orbit Bounty + RP.
    */
-  public deployDragSail(): boolean {
+  public deployDragSail(preferredTarget?: LiveDebris): boolean {
     if (this.dragSailCharges <= 0) {
       this.pushToast('No Drag-Sail charges available (install a Drag-Sail Tagger Pod).', 'warn');
       return false;
     }
     const craftPos = this.getCraftWorldPos();
     let best: LiveDebris | null = null;
-    let bestDist = 42;
-    for (const d of this.debris) {
-      if (d.removed || d.dragSailDeployed) continue;
-      if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
-      const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = d;
+    if (
+      preferredTarget &&
+      !preferredTarget.removed &&
+      !preferredTarget.dragSailDeployed &&
+      (preferredTarget.tier === 'catalog' ||
+        preferredTarget.tier === 'player' ||
+        preferredTarget.tier === 'medium') &&
+      Math.hypot(preferredTarget.x - craftPos.x, preferredTarget.y - craftPos.y) <= 44
+    ) {
+      best = preferredTarget;
+    } else {
+      let bestDist = 42;
+      for (const d of this.debris) {
+        if (d.removed || d.dragSailDeployed) continue;
+        if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
+        const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = d;
+        }
       }
     }
     if (!best) {
@@ -2038,20 +2107,32 @@ export class FlightSimulation {
    * Weighted Capture Net Pod [N]: fires an expanding Kevlar net onto the nearest large/medium
    * derelict within 48 m — immediately kills spin, matches craft drift, and snares nearby scrap!
    */
-  public deployCaptureNet(): boolean {
+  public deployCaptureNet(preferredTarget?: LiveDebris): boolean {
     if (this.finished || this.netCharges <= 0) return false;
     const craftPos = this.getCraftWorldPos();
     const craftVel = this.getCraftWorldVel();
 
     let best: LiveDebris | null = null;
-    let bestDist = 48;
-    for (const d of this.debris) {
-      if (d.removed || d.netted) continue;
-      if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
-      const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = d;
+    if (
+      preferredTarget &&
+      !preferredTarget.removed &&
+      !preferredTarget.netted &&
+      (preferredTarget.tier === 'catalog' ||
+        preferredTarget.tier === 'player' ||
+        preferredTarget.tier === 'medium') &&
+      Math.hypot(preferredTarget.x - craftPos.x, preferredTarget.y - craftPos.y) <= 50
+    ) {
+      best = preferredTarget;
+    } else {
+      let bestDist = 48;
+      for (const d of this.debris) {
+        if (d.removed || d.netted) continue;
+        if (d.tier !== 'catalog' && d.tier !== 'player' && d.tier !== 'medium') continue;
+        const dist = Math.hypot(d.x - craftPos.x, d.y - craftPos.y);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = d;
+        }
       }
     }
     if (!best) {
@@ -2546,6 +2627,80 @@ export class FlightSimulation {
       }
     }
 
+    // 4b. Real Liftoff G-Load Structural Stress (matches Bench Stress & Shake Test!)
+    // Overloaded unbraced wide wings snap right off if slammed at high G, while gentle throttle or truss bracing holds!
+    if (this.launched && this.effectiveThrottle > 0.25 && alt < this.scaleCfg.atmosphereHeight * 0.55) {
+      const liveG =
+        (activeThrust * this.effectiveThrottle) /
+        Math.max(
+          1,
+          craftMass * this.scaleCfg.surfaceGravity * Math.max(1, this.propulsionScale.thrustMul)
+        );
+      const padCollapsedUids: string[] = [];
+      for (const f of this.fixtures) {
+        if (f.meta.broken || !f.meta.baseLoadPerG || f.meta.baseLoadPerG <= 0) continue;
+        const liveLoad = f.meta.baseLoadPerG * liveG;
+        if (liveLoad > 1.05) {
+          f.meta.padStressSec = (f.meta.padStressSec ?? 0) + dt * Math.min(3.5, liveLoad - 0.95);
+          if (f.meta.padStressSec >= 0.45) {
+            padCollapsedUids.push(f.meta.uid);
+          }
+        } else if ((f.meta.padStressSec ?? 0) > 0) {
+          f.meta.padStressSec = Math.max(0, (f.meta.padStressSec ?? 0) - dt * 0.8);
+        }
+      }
+      for (const uid of padCollapsedUids) {
+        this.severFixtureByUid(uid, 'launch G-load structural collapse');
+        if (this.finished) return;
+      }
+    }
+
+    // 4c. Phase-align Marked Vanguard Paint Fleck (EDU-0002) ahead of VLEO cruise so a gentle course nudge reaches it!
+    if (this.launched && !this.paintFleckAligned) {
+      const vleo = this.scaleCfg.shells[0];
+      if (vleo && alt >= vleo.minAlt * 0.82 && alt <= vleo.maxAlt * 1.15) {
+        const fleck = this.debris.find((d) => !d.removed && d.catalog?.catalogId === 'EDU-0002');
+        if (fleck) {
+          this.paintFleckAligned = true;
+          const distNow = Math.hypot(fleck.x - craftPos.x, fleck.y - craftPos.y);
+          if (distNow > 135) {
+            const craftTheta = Math.atan2(craftPos.x, craftPos.y);
+            const R = this.scaleCfg.planetRadius;
+            // Place 105m ahead along prograde arc, offset +14m radially off-corridor so a real course nudge catches it!
+            const rawAlt = alt + 14;
+            const fleckAlt = Math.max(
+              vleo.minAlt + 8,
+              Math.min(vleo.maxAlt - 8, rawAlt > vleo.maxAlt - 8 ? alt - 14 : rawAlt)
+            );
+            const fleckR = R + fleckAlt;
+            const leadAngle = 105 / Math.max(100, fleckR);
+            const targetTheta = craftTheta + leadAngle;
+            const vTarget = getCircularSpeed(this.scaleCfg, fleckAlt) * 0.9;
+            fleck.x = fleckR * Math.sin(targetTheta);
+            fleck.y = fleckR * Math.cos(targetTheta);
+            fleck.vx = Math.cos(targetTheta) * vTarget;
+            fleck.vy = -Math.sin(targetTheta) * vTarget;
+            if (fleck.body) {
+              const loc = this.toLocal(fleck.x, fleck.y);
+              fleck.body.setTransform(planck.Vec2(loc.x, loc.y), fleck.angle);
+              fleck.body.setLinearVelocity(planck.Vec2(fleck.vx, fleck.vy));
+            }
+            const hasFleckContract = this.stateRef.contracts.some(
+              (c) => !c.completed && c.targetCatalogId === 'EDU-0002'
+            );
+            if (hasFleckContract && !this.lockedTargetId) {
+              this.lockedTargetId = fleck.id;
+            }
+            const altDir = fleckAlt >= alt ? `+${Math.round(fleckAlt - alt)}m higher` : `${Math.round(fleckAlt - alt)}m lower`;
+            this.pushToast(
+              `★ EDU-0002 Marked Paint Fleck ahead (~105m, ${altDir}) — nudge off-center to embed it in cork!`,
+              'rare'
+            );
+          }
+        }
+      }
+    }
+
     // Smooth mass update when fuel/cargo shifts noticeably
     if (Math.abs(this.fuel - this.lastMassSyncFuel) > Math.max(8, this.maxFuel * 0.025)) {
       this.syncCraftMass();
@@ -2582,7 +2737,32 @@ export class FlightSimulation {
     const canAutoGrab = this.autoGrabEnabled && this.launched && !this.finished;
     const autoMagnetAllowed = !manualMagnet && magnetMounts.length > 0 && canAutoGrab;
 
-    if (manualMagnet || autoMagnetAllowed) {
+    // Handle explicit manual [RMB] release EVEN while Auto-Grab is enabled so players can still
+    // sling debris into atmospheric decay without Auto-Grab immediately snatching it back!
+    const justReleasedManualMagnet = this.wasManualMagnet && !manualMagnet;
+    this.wasManualMagnet = manualMagnet;
+    if (justReleasedManualMagnet && this.tractorTarget) {
+      const released = this.tractorTarget;
+      released.autoGrabIgnoreUntilSec = this.elapsedSec + 4.5;
+      if (!released.removed && !released.ejectedCreditGiven) {
+        const perigeeAlt = this.computePerigeeAltitude(released.x, released.y, released.vx, released.vy);
+        if (perigeeAlt < this.scaleCfg.atmosphereHeight * 0.78) {
+          this.creditDeorbitedDebris(released);
+          sfx.playEjectPing();
+          this.pushToast(
+            `Tractor sling ejected ${released.catalog?.catalogId ?? released.material} into re-entry orbit!`,
+            'good'
+          );
+        }
+      }
+      this.tractorTarget = null;
+      this.tractorBeamActive = false;
+      this.tractorAutoActive = false;
+      this.tractorMountWorld = null;
+      this.tractorAimWorld = null;
+    }
+
+    if (manualMagnet || (autoMagnetAllowed && !justReleasedManualMagnet)) {
       const mLocal = this.craftBody.getWorldPoint(planck.Vec2(magnetMounts[0].x, magnetMounts[0].y));
       const mWorldX = this.originX + mLocal.x;
       const mWorldY = this.originY + mLocal.y;
@@ -2598,6 +2778,7 @@ export class FlightSimulation {
         const invalidAuto =
           isAuto &&
           (t.dragSailDeployed ||
+            (t.autoGrabIgnoreUntilSec ?? 0) > this.elapsedSec ||
             this.isDebrisLargerThanShip(t) ||
             relSpd > 38 ||
             (!this.isSmallSecurableItem(t) && !this.hasOpenMagClampSlot()));
@@ -2628,6 +2809,7 @@ export class FlightSimulation {
           const hasClamp = this.hasOpenMagClampSlot();
           for (const d of this.debris) {
             if (d.removed || !d.body || d.dragSailDeployed) continue;
+            if ((d.autoGrabIgnoreUntilSec ?? 0) > this.elapsedSec) continue;
             if (this.isDebrisLargerThanShip(d)) continue;
             const smallOk = this.isSmallSecurableItem(d);
             if (!smallOk && !hasClamp) continue;
@@ -2816,12 +2998,11 @@ export class FlightSimulation {
       speed > this.targetOrbitalSpeed * 0.82 &&
       !this.chuteDeployed;
 
-    // Passive Thermal Safety Governor: when the player kills throttle (or runs out of thrust) while
-    // overspeeding or diving hot, smoothly bleed excess speed down to a safe envelope on its own!
-    // Braking ramps up progressively as thermal stress rises so gentle overshoots feel natural
-    // while hot thermal emergencies reliably save the craft once throttle is cut.
+    // Passive Thermal Safety Governor (optional assist — enabled by default, disabled in Full Manual):
+    // When the player kills throttle (or runs out of thrust) while overspeeding or diving hot,
+    // smoothly bleed excess speed down to a safe envelope on its own!
     this.thermalAutoBraking = false;
-    if (this.launched && throttleCut && speed > 1) {
+    if (this.acc.thermalAutoBrake && this.launched && throttleCut && speed > 1) {
       const orbitalSafeTarget = this.planEstimate.maxSafeSpeed * 0.96;
       const reentrySafeTarget = Math.min(orbitalSafeTarget, this.targetOrbitalSpeed * 0.78);
       const heatUrgency = Math.max(0, Math.min(1, this.thermalStress / 55));
@@ -2839,8 +3020,8 @@ export class FlightSimulation {
         (speed > this.planEstimate.maxSafeSpeed || this.thermalStress > 1)
       ) {
         brakeTarget = orbitalSafeTarget;
-        brakeRate = 0.22 + heatUrgency * 0.78;
-        brakeFloor = this.targetOrbitalSpeed * (0.025 + heatUrgency * 0.055);
+        brakeRate = 0.24 + heatUrgency * 0.96;
+        brakeFloor = this.targetOrbitalSpeed * (0.025 + heatUrgency * 0.065);
       }
 
       if (brakeTarget !== null) {
@@ -2891,17 +3072,17 @@ export class FlightSimulation {
       this.speedStatus = 'high';
       const excessRatio = (speed - this.planEstimate.maxSafeSpeed) / Math.max(1, this.targetOrbitalSpeed);
       if (excessRatio > 0.1) {
-        const coastHeatScale = !throttleCut ? 1.0 : this.thermalStress >= 52 ? 0.32 : 0.92;
+        const coastHeatScale = !throttleCut ? 1.0 : this.thermalStress >= 50 ? 0.24 : 0.92;
         this.thermalStress += dt * (14 + excessRatio * 58) * totalThermalMul * coastHeatScale;
       } else if (throttleCut) {
-        this.thermalStress = Math.max(0, this.thermalStress - dt * 16);
+        this.thermalStress = Math.max(0, this.thermalStress - dt * 18);
       }
     } else if (speed < this.planEstimate.minSafeSpeed) {
       this.speedStatus = 'low';
-      this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 16 : 10));
+      this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 18 : 10));
     } else {
       this.speedStatus = 'nominal';
-      this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 20 : 14));
+      this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 22 : 14));
     }
 
     if (this.thermalStress < 22) {
@@ -2978,7 +3159,7 @@ export class FlightSimulation {
         // Touchdown! (Forgiveness / Physics Tolerance slider scales safe impact speed cleanly)
         const landAngle = normalizeAngle(Math.atan2(craftPos.x, craftPos.y));
         const zone = getSurfaceZoneAtAngle(landAngle);
-        const tol = getAccessibility(this.stateRef).physicsTolerance;
+        const tol = this.acc.physicsTolerance;
         const safeSpeed = (this.chuteDeployed ? 22 : 15) * tol;
         if (speed <= safeSpeed) {
           sfx.playTouchdown(true);
@@ -3450,7 +3631,7 @@ export class FlightSimulation {
       picked.meta.storedCargoMass += 0.04;
 
       // Real particulate abrasion wear on cork (Reinforced Cork tech & Forgiveness Tolerance slow wear!)
-      const tol = getAccessibility(this.stateRef).physicsTolerance;
+      const tol = this.acc.physicsTolerance;
       const wearPerGrain =
         picked.meta.material === 'aerogel' ? 0.45 / tol : (1.45 * this.passives.corkWearMul) / tol;
       picked.meta.hp -= wearPerGrain;
@@ -3519,7 +3700,7 @@ export class FlightSimulation {
    */
   private updateFlightAccessibilityAssists(craftPos: { x: number; y: number }): void {
     if (!this.launched || this.finished) return;
-    const acc = getAccessibility(this.stateRef);
+    const acc = this.acc;
 
     // Low-fuel caption chime (once per flight)
     if (!this.lowFuelCueFired && this.maxFuel > 0 && this.fuel / this.maxFuel < 0.15) {
@@ -3548,10 +3729,10 @@ export class FlightSimulation {
         this.pushAudioCue('★', `${this.autoSlowReason} · 0.5× AUTO-SLOW`, 'rare');
       }
 
-      // 2. Auto-Deploy Tactical Drag-Sail / Capture Net when enabled
+      // 2. Auto-Deploy Tactical Drag-Sail / Capture Net directly onto the triggering target
       if (acc.autoDeployTactical) {
         if (isConj && !d.dragSailDeployed && this.dragSailCharges > 0 && dist <= 40) {
-          this.deployDragSail();
+          this.deployDragSail(d);
         } else if (
           (isConj || (isCuratedRelic && Math.abs(d.omega) > 0.8)) &&
           !d.netted &&
@@ -3559,7 +3740,7 @@ export class FlightSimulation {
           this.netCharges > 0 &&
           dist <= 45
         ) {
-          this.deployCaptureNet();
+          this.deployCaptureNet(d);
         }
       }
     }
@@ -3597,6 +3778,7 @@ export class FlightSimulation {
         let bestScore = Infinity;
         for (const d of this.debris) {
           if (d.removed || d.dragSailDeployed) continue;
+          if ((d.autoGrabIgnoreUntilSec ?? 0) > this.elapsedSec) continue;
           if (this.tractorTarget && d.id === this.tractorTarget.id) continue;
           if (this.isDebrisLargerThanShip(d)) continue;
           const smallOk = this.isSmallSecurableItem(d);
@@ -4355,6 +4537,8 @@ export class FlightSimulation {
           color: d.color,
           catalog: d.catalog,
           sourceDebrisId: d.id,
+          originMissionNumber: d.originMissionNumber,
+          originHeadline: d.originHeadline,
           attachedFixture: attachedFix,
         });
 
@@ -4401,8 +4585,11 @@ export class FlightSimulation {
       material: obj.material,
       color: obj.color,
       catalog: obj.catalog,
+      originMissionNumber: obj.originMissionNumber,
+      originHeadline: obj.originHeadline,
       body: null,
       ejectedCreditGiven: false,
+      autoGrabIgnoreUntilSec: this.elapsedSec + 5.0,
       removed: false,
     };
     this.debris.push(spawned);
@@ -4413,7 +4600,8 @@ export class FlightSimulation {
     // 1. Cork / Aerogel Embedding
     for (const emb of this.pendingEmbeds) {
       if (emb.debris.removed || emb.fixtureMeta.broken) continue;
-      if (emb.fixtureMeta.embedCount >= emb.fixtureMeta.maxEmbed) continue;
+      const isMarkedFleck = emb.debris.catalog?.catalogId === 'EDU-0002';
+      if (!isMarkedFleck && emb.fixtureMeta.embedCount >= emb.fixtureMeta.maxEmbed) continue;
 
       emb.debris.removed = true;
       emb.fixtureMeta.embedCount += 1;
@@ -4649,7 +4837,6 @@ export class FlightSimulation {
     severity: 'hit' | 'shear' | 'heat'
   ): void {
     if (!this.scaleCfg.impactSlowMoEnabled) return;
-    if (getAccessibility(this.stateRef).reducedMotion) return;
     if (severity === 'hit' && this.impactCooldownRealSec > 0) return;
     if (severity === 'shear' && this.impactCooldownRealSec > 3.2) return;
     if (severity === 'heat' && this.impactCooldownRealSec > 1.5) return;
@@ -4664,6 +4851,7 @@ export class FlightSimulation {
       remainingRealSec: dur,
       durationRealSec: dur,
       timeScale: baseScale,
+      suppressCameraLunge: this.acc.reducedMotion,
     };
     this.impactCooldownRealSec = severity === 'shear' ? 4.8 : severity === 'heat' ? 6.0 : 4.2;
   }
@@ -5111,6 +5299,8 @@ export class FlightSimulation {
     const catalogMuseumReturned: CatalogEntry[] = [];
     let scoopSmallBonus = 0;
     let scoopMediumBonus = 0;
+    let ownWreckOriginMissionNumber: number | undefined;
+    let ownWreckOriginHeadline: string | undefined;
 
     if (outcome === 'landed') {
       // 1. All objects safely affixed to Mag-Lock Salvage Clamps -> Museum Exhibit quality!
@@ -5118,7 +5308,15 @@ export class FlightSimulation {
         if (c.catalog) {
           catalogReturned.push(c.catalog);
           catalogMuseumReturned.push(c.catalog);
-          if (c.tier === 'player') this.removedDebrisIds.add(c.sourceDebrisId);
+          if (c.tier === 'player') {
+            this.removedDebrisIds.add(c.sourceDebrisId);
+            if (ownWreckOriginMissionNumber === undefined && c.originMissionNumber) {
+              ownWreckOriginMissionNumber = c.originMissionNumber;
+            }
+            if (!ownWreckOriginHeadline && c.originHeadline) {
+              ownWreckOriginHeadline = c.originHeadline;
+            }
+          }
         } else {
           scoopMediumBonus += 175;
           this.smallCaptured += 1;
@@ -5138,7 +5336,15 @@ export class FlightSimulation {
         if (dist <= 9.5) {
           if (d.catalog) {
             catalogReturned.push(d.catalog);
-            if (d.tier === 'player') this.removedDebrisIds.add(d.id);
+            if (d.tier === 'player') {
+              this.removedDebrisIds.add(d.id);
+              if (ownWreckOriginMissionNumber === undefined && d.originMissionNumber) {
+                ownWreckOriginMissionNumber = d.originMissionNumber;
+              }
+              if (!ownWreckOriginHeadline && d.originHeadline) {
+                ownWreckOriginHeadline = d.originHeadline;
+              }
+            }
           } else if (d.tier === 'medium') {
             scoopMediumBonus += 145;
             this.smallCaptured += 1;
@@ -5235,6 +5441,7 @@ export class FlightSimulation {
         radius: entry.radius,
         material: entry.material,
         catalog: entry,
+        originMissionNumber: this.missionNumber,
       });
     }
 
@@ -5261,15 +5468,19 @@ export class FlightSimulation {
       netCash > 0;
 
     // Credit persistent ring cleanup progress for dust & embedded fragments safely hauled home!
+    // Exclude items already credited immediately on winch/tractor secure to prevent double-counting.
     const targetShell = this.flightPlan.stayInLowestRing
       ? this.scaleCfg.shells[0].id
       : this.flightPlan.targetShellId;
     if (outcome === 'landed') {
+      const uncreditedMicro = Math.max(0, this.microCaptured - this.winchCreditedMicro);
+      const uncreditedSmall = Math.max(0, this.smallCaptured - this.winchCreditedSmall);
+      const uncreditedCatalog = Math.max(0, catalogReturned.length - this.winchCreditedCatalog);
       const haulCleanup =
         this.dustCaptured * 0.14 +
-        this.microCaptured * 0.65 +
-        this.smallCaptured * 1.2 +
-        catalogReturned.length * 5.0;
+        uncreditedMicro * 0.65 +
+        uncreditedSmall * 1.2 +
+        uncreditedCatalog * 5.0;
       this.addRingCleanup(targetShell, haulCleanup);
     }
 
@@ -5364,6 +5575,8 @@ export class FlightSimulation {
       paintFleckEmbedded: this.paintFleckEmbedded && outcome === 'landed',
       wornCorkReturned,
       ownWreckReturned,
+      ownWreckOriginMissionNumber,
+      ownWreckOriginHeadline,
       catchMap,
       moonDiscoveredNow: this.moonDiscoveredNow,
       ringCleanupGained: { ...this.ringCleanupGained },

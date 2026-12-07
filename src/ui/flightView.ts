@@ -4,6 +4,7 @@ import {
   getColorblindPalette,
 } from '../game/accessibility';
 import { sfx } from '../game/audio';
+import { escapeHtml } from '../game/blueprintShare';
 import { getMoonWorldPos, SURFACE_ZONES } from '../game/config';
 import { PARTS } from '../game/parts';
 import { FlightInput, FlightSimulation } from '../game/simulation';
@@ -630,7 +631,9 @@ export class FlightView {
     const mapZoom = this.getMapZoomPxPerMeter();
     const craft = this.sim.getCraftWorldPos();
     const impWorld = this.sim.getImpactFocusWorldPos();
-    if (impWorld) {
+    const suppressLunge =
+      Boolean(this.sim.impactFocus?.suppressCameraLunge) || getAccessibility(this.state).reducedMotion;
+    if (impWorld && !suppressLunge) {
       return {
         x: craft.x * 0.35 + impWorld.x * 0.65,
         y: craft.y * 0.35 + impWorld.y * 0.65,
@@ -1000,7 +1003,7 @@ export class FlightView {
       this.elFleetPill.style.display = 'flex';
       this.elFleetPill.innerHTML = `
         <span class="fleet-dot"></span>
-        <span>FLEET: ${activeAuto.map((ac) => `<strong>${ac.callsign}</strong> (${ac.blueprint.name} · ${ac.phase.toUpperCase()})`).join(' · ')}</span>
+        <span>FLEET: ${activeAuto.map((ac) => `<strong>${escapeHtml(ac.callsign)}</strong> (${escapeHtml(ac.blueprint.name)} · ${ac.phase.toUpperCase()})`).join(' · ')}</span>
       `;
     } else {
       this.elFleetPill.style.display = 'none';
@@ -1009,7 +1012,7 @@ export class FlightView {
     // Visual Audio Cues / Sound Captions when enabled
     if (acc.visualAudioCues && this.sim.audioCues.length > 0) {
       this.elAudioCues.innerHTML = this.sim.audioCues
-        .map((c) => `<div class="audio-cue-pill ${c.tone}"><span>🔊 ${c.icon}</span><span>${c.text}</span></div>`)
+        .map((c) => `<div class="audio-cue-pill ${c.tone}"><span>🔊 ${c.icon}</span><span>${escapeHtml(c.text)}</span></div>`)
         .join('');
     } else {
       this.elAudioCues.innerHTML = '';
@@ -2035,13 +2038,15 @@ export class FlightView {
       ctx.lineWidth = 6;
       ctx.strokeRect(3, 3, w - 6, h - 6);
 
-      // Expanding schematic shockwave ring + impact crosshair
+      // Expanding schematic shockwave ring (suppressed under Reduced Motion) + steady impact crosshair
       ctx.strokeStyle = accent;
-      ctx.globalAlpha = alpha * 0.9;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(impSX, impSY, ringR, 0, Math.PI * 2);
-      ctx.stroke();
+      if (!imp.suppressCameraLunge && !acc.reducedMotion) {
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(impSX, impSY, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       ctx.globalAlpha = 0.92;
       ctx.lineWidth = 1.6;
@@ -2670,7 +2675,7 @@ export class FlightView {
       ? `
         <div class="feed-toast rare" style="width:100%;border-color:rgba(245,185,66,0.6);color:#fce3a4;">
           <strong>NEW MUSEUM EXHIBIT${s.catalogMuseumReturned.length > 1 ? 'S' : ''}!</strong>
-          ${s.catalogMuseumReturned.map((c) => `${c.catalogId} (${c.name})`).join(', ')} brought home intact via Mag-Lock and placed on display in the <strong>Orbital Heritage Museum</strong>!
+          ${s.catalogMuseumReturned.map((c) => `${escapeHtml(c.catalogId)} (${escapeHtml(c.name)})`).join(', ')} brought home intact via Mag-Lock and placed on display in the <strong>Orbital Heritage Museum</strong>!
         </div>
       `
       : '';
@@ -2702,10 +2707,10 @@ export class FlightView {
               ({ entry: c, tag, tagCls }) => `
               <div style="border-left:2px solid ${tagCls === 'green' ? 'var(--amber)' : 'var(--violet)'};padding-left:8px;margin-bottom:6px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <span class="mono" style="font-size:11px;color:${tagCls === 'green' ? 'var(--amber)' : 'var(--violet)'};">${c.catalogId} — ${c.name}</span>
+                  <span class="mono" style="font-size:11px;color:${tagCls === 'green' ? 'var(--amber)' : 'var(--violet)'};">${escapeHtml(c.catalogId)} — ${escapeHtml(c.name)}</span>
                   <span class="badge ${tagCls}">${tag}</span>
                 </div>
-                <div class="part-desc">${c.story}</div>
+                <div class="part-desc">${escapeHtml(c.story)}</div>
               </div>
             `
             )
@@ -2726,7 +2731,7 @@ export class FlightView {
     const plyHtml = s.playerDebrisCreated
       ? `
         <div class="feed-toast bad" style="width:100%;">
-          ⚠ New Player Debris Logged: <strong>${s.playerDebrisCreated.catalogId}</strong> (${s.playerDebrisCreated.name}) now orbits at your last trajectory and can fragment if struck!
+          ⚠ New Player Debris Logged: <strong>${escapeHtml(s.playerDebrisCreated.catalogId)}</strong> (${escapeHtml(s.playerDebrisCreated.name)}) now orbits at your last trajectory and can fragment if struck!
         </div>
       `
       : '';
@@ -2793,7 +2798,7 @@ export class FlightView {
         <div class="debrief-card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <div>
-              <div class="mono muted" style="font-size:11px;">MISSION #${s.missionNumber} · ${s.blueprintName}</div>
+              <div class="mono muted" style="font-size:11px;">MISSION #${s.missionNumber} · ${escapeHtml(s.blueprintName)}</div>
               <h2 style="font-size:18px;margin-top:2px;">${titleMap[s.outcome]}</h2>
             </div>
             <span class="badge ${badgeClass}">${s.outcome.toUpperCase()}</span>
@@ -3018,29 +3023,54 @@ export class FlightView {
     }
     ctx.restore();
 
-    // Draw screen-space Catch Counts + Bounced/Escaped deflection arrows!
+    // Draw screen-space Catch Counts, Bounced Escape Counts, & Sheared Badges (clamped & collision-free!)
     ctx.save();
     ctx.font = 'bold 9.5px "Cascadia Code", monospace';
+    const placedBoxes: { x: number; y: number; w: number; h: number }[] = [];
+    const drawBadgePill = (rawX: number, rawY: number, txt: string, color: string) => {
+      const tw = ctx.measureText(txt).width + 8;
+      const th = 14;
+      const bx = Math.max(4, Math.min(w - tw - 4, rawX - tw * 0.5));
+      let by = Math.max(4, Math.min(h - th - 4, rawY - th * 0.5));
+      // Nudge vertically if overlapping an existing badge pill
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const hit = placedBoxes.find(
+          (pb) => bx < pb.x + pb.w + 2 && bx + tw + 2 > pb.x && by < pb.y + pb.h + 2 && by + th + 2 > pb.y
+        );
+        if (!hit) break;
+        const nextDown = hit.y + hit.h + 3;
+        const nextUp = hit.y - th - 3;
+        if (nextDown + th <= h - 4) by = nextDown;
+        else if (nextUp >= 4) by = nextUp;
+        else break;
+      }
+      placedBoxes.push({ x: bx, y: by, w: tw, h: th });
+      ctx.fillStyle = 'rgba(7, 17, 28, 0.92)';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx, by, tw, th);
+      ctx.strokeRect(bx, by, tw, th);
+      ctx.fillStyle = color;
+      ctx.fillText(txt, bx + 4, by + 10);
+    };
+
     for (const f of cm.fixtures) {
       const caught = f.dustCount + f.microCount + f.smallCount;
       const sx = toX(f.cx);
       const sy = toY(f.cy);
       if (f.broken) {
-        ctx.fillStyle = pal.bad;
-        ctx.fillText('✕ SHEARED', sx - 24, sy - 6);
+        drawBadgePill(sx, sy - 6, '✕ SHEARED', pal.bad);
       } else if (caught > 0) {
-        const txt =
-          f.microCount + f.smallCount > 0
-            ? `${f.dustCount}gr · ${f.microCount + f.smallCount}pc`
-            : `${f.dustCount}gr`;
-        const tw = ctx.measureText(txt).width + 8;
-        ctx.fillStyle = 'rgba(7, 17, 28, 0.88)';
-        ctx.strokeStyle = pal.good;
-        ctx.lineWidth = 1;
-        ctx.fillRect(sx - tw * 0.5, sy - 11, tw, 14);
-        ctx.strokeRect(sx - tw * 0.5, sy - 11, tw, 14);
-        ctx.fillStyle = pal.good;
-        ctx.fillText(txt, sx - tw * 0.5 + 4, sy - 1);
+        const partsTxt = [
+          f.dustCount > 0 ? `${f.dustCount}gr` : '',
+          f.microCount + f.smallCount > 0 ? `${f.microCount + f.smallCount}pc` : '',
+          f.bouncedCount > 0 ? `↩${f.bouncedCount}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        drawBadgePill(sx, sy - 4, partsTxt, pal.good);
+      } else if (f.bouncedCount > 0) {
+        drawBadgePill(sx, sy - 4, `↩${f.bouncedCount} escaped`, pal.warn);
       }
     }
 

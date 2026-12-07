@@ -1,6 +1,11 @@
 import { getAccessibility, getColorblindPalette } from '../game/accessibility';
 import { sfx } from '../game/audio';
-import { decodeBlueprintCode, encodeBlueprintCode } from '../game/blueprintShare';
+import {
+  decodeBlueprintCode,
+  encodeBlueprintCode,
+  escapeHtml,
+  sanitizeBlueprintName,
+} from '../game/blueprintShare';
 import { PANEL_MATERIALS } from '../game/config';
 import {
   computeCraftStats,
@@ -99,6 +104,8 @@ export class BuilderView {
   } | null = null;
   private lastShakeResult: { passed: boolean; text: string } | null = null;
   private shareFeedback: { tone: 'good' | 'warn' | 'bad'; text: string } | null = null;
+  private cachedStressReport: CraftStressReport | null = null;
+  private stressDirty = true;
   private lastDrawTs = performance.now();
   private hoverWorld: { x: number; y: number } | null = null;
   private rafId = 0;
@@ -361,10 +368,35 @@ export class BuilderView {
     });
   }
 
+  private getStressReport(): CraftStressReport {
+    if (this.stressDirty || !this.cachedStressReport) {
+      this.cachedStressReport = computeJointStressReport(
+        this.state.currentBlueprint,
+        this.state.scaleConfig,
+        this.state.unlockedTechIds
+      );
+      this.stressDirty = false;
+    }
+    return this.cachedStressReport;
+  }
+
+  private markBlueprintModified(clearShake = true): void {
+    this.stressDirty = true;
+    if (clearShake) {
+      this.lastShakeResult = null;
+      if (this.shakeTest) {
+        this.shakeTest = null;
+        this.renderToolbar();
+      }
+    }
+    this.callbacks.onChange();
+  }
+
   private startShakeTest(): void {
     const bp = this.state.currentBlueprint;
     if (bp.parts.length === 0) return;
-    const report = computeJointStressReport(bp, this.state.scaleConfig, this.state.unlockedTechIds);
+    this.stressDirty = true;
+    const report = this.getStressReport();
     this.shakeTest = {
       elapsed: 0,
       duration: 2.2,
@@ -684,7 +716,7 @@ export class BuilderView {
           };
         }
         this.dragStartAnchor = null;
-        this.callbacks.onChange();
+        this.markBlueprintModified(true);
         this.renderRightSidebar();
       });
     });
@@ -701,7 +733,7 @@ export class BuilderView {
         <div class="panel-section">
           <div class="section-title">First Prototype Telemetry</div>
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${bp.name}</strong>
+            <strong>${escapeHtml(bp.name)}</strong>
             <span class="badge amber">$0 FREE</span>
           </div>
           <div class="kv-grid" style="margin-top:4px;">
@@ -734,7 +766,7 @@ export class BuilderView {
       return;
     }
 
-    const stress = computeJointStressReport(bp, this.state.scaleConfig, this.state.unlockedTechIds);
+    const stress = this.getStressReport();
     const stressWarnings = [...stats.warnings];
     if (stress.maxLoadRatio > 0.95) {
       stressWarnings.push(
@@ -743,14 +775,14 @@ export class BuilderView {
     }
 
     const warningsHtml = stressWarnings.length
-      ? stressWarnings.map((w) => `<div class="feed-toast warn" style="width:100%">⚠ ${w}</div>`).join('')
+      ? stressWarnings.map((w) => `<div class="feed-toast warn" style="width:100%">⚠ ${escapeHtml(w)}</div>`).join('')
       : `<div class="feed-toast good" style="width:100%">✓ Flight-ready geometry, thrust &amp; joint stress</div>`;
 
     const shakeBannerHtml = this.lastShakeResult
-      ? `<div class="feed-toast ${this.lastShakeResult.passed ? 'good' : 'bad'}" style="width:100%;">${this.lastShakeResult.text}</div>`
+      ? `<div class="feed-toast ${this.lastShakeResult.passed ? 'good' : 'bad'}" style="width:100%;">${escapeHtml(this.lastShakeResult.text)}</div>`
       : '';
     const shareBannerHtml = this.shareFeedback
-      ? `<div class="feed-toast ${this.shareFeedback.tone}" style="width:100%;">${this.shareFeedback.text}</div>`
+      ? `<div class="feed-toast ${this.shareFeedback.tone}" style="width:100%;">${escapeHtml(this.shareFeedback.text)}</div>`
       : '';
 
     const stagingListHtml = bp.advancedStaging
@@ -786,11 +818,11 @@ export class BuilderView {
             return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;padding:4px 6px;border:1px solid ${active ? 'var(--cyan)' : 'var(--border)'};border-radius:4px;background:rgba(8,15,24,0.75);">
                 <div style="min-width:0;flex:1;">
-                  <div class="mono" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${active ? 'var(--cyan)' : 'var(--text)'};">${sb.name}</div>
+                  <div class="mono" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${active ? 'var(--cyan)' : 'var(--text)'};">${escapeHtml(sb.name)}</div>
                   <div class="mono muted" style="font-size:9.5px;">$${st.totalCost} · ${Math.round(st.deltaV)} m/s${st.autopilotCapable ? ' · AUTO' : ''}</div>
                 </div>
-                <button class="btn ${active ? '' : 'primary'}" data-load-bp="${sb.id}" style="padding:2px 6px;font-size:10px;">Load</button>
-                <button class="btn danger" data-del-bp="${sb.id}" style="padding:2px 5px;font-size:10px;" title="Delete saved blueprint">×</button>
+                <button class="btn ${active ? '' : 'primary'}" data-load-bp="${escapeHtml(sb.id)}" style="padding:2px 6px;font-size:10px;">Load</button>
+                <button class="btn danger" data-del-bp="${escapeHtml(sb.id)}" style="padding:2px 5px;font-size:10px;" title="Delete saved blueprint">×</button>
               </div>
             `;
           })
@@ -800,7 +832,7 @@ export class BuilderView {
     el.innerHTML = `
       <div class="panel-section">
         <div class="section-title">Craft Identity &amp; Hangar</div>
-        <input id="bp-name-input" type="text" value="${bp.name}" style="background:var(--bg);color:var(--text);border:1px solid var(--border-bright);border-radius:4px;padding:6px 8px;font-family:var(--font-mono);font-size:12px;" />
+        <input id="bp-name-input" type="text" value="${escapeHtml(bp.name)}" style="background:var(--bg);color:var(--text);border:1px solid var(--border-bright);border-radius:4px;padding:6px 8px;font-family:var(--font-mono);font-size:12px;" />
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
           ${bp.isBootstrap ? '<span class="badge amber">Free Bootstrap ($0)</span>' : '<span class="badge cyan">Custom Design</span>'}
           <div style="display:flex;gap:4px;">
@@ -874,7 +906,7 @@ export class BuilderView {
 
     const nameInput = el.querySelector('#bp-name-input') as HTMLInputElement;
     nameInput.addEventListener('input', () => {
-      bp.name = nameInput.value || 'Unnamed Rig';
+      bp.name = sanitizeBlueprintName(nameInput.value, 'Unnamed Rig');
       bp.isBootstrap = false;
       this.callbacks.onChange();
     });
@@ -933,11 +965,19 @@ export class BuilderView {
         this.renderRightSidebar();
         return;
       }
+      if (
+        this.state.currentBlueprint.parts.length > 0 &&
+        !window.confirm(
+          `Replace current bench craft "${this.state.currentBlueprint.name}" with imported "${res.blueprint.name}"? (Tip: Click Save in Hangar first if you want to keep your current craft.)`
+        )
+      ) {
+        return;
+      }
       this.movingSubtree = null;
       this.dragStartAnchor = null;
       this.state.currentBlueprint = res.blueprint;
       this.shareFeedback = { tone: 'good', text: `✓ Imported "${res.blueprint.name}" onto the bench!` };
-      this.callbacks.onChange();
+      this.markBlueprintModified(true);
       this.renderRightSidebar();
     });
 
@@ -949,7 +989,7 @@ export class BuilderView {
         this.movingSubtree = null;
         this.dragStartAnchor = null;
         this.state.currentBlueprint = JSON.parse(JSON.stringify(found));
-        this.callbacks.onChange();
+        this.markBlueprintModified(true);
         this.renderRightSidebar();
       });
     });
@@ -966,7 +1006,7 @@ export class BuilderView {
     el.querySelectorAll('[data-stg]').forEach((b) => {
       b.addEventListener('click', () => {
         bp.advancedStaging = b.getAttribute('data-stg') === 'advanced';
-        this.callbacks.onChange();
+        this.markBlueprintModified(false);
         this.renderRightSidebar();
       });
     });
@@ -977,7 +1017,7 @@ export class BuilderView {
         const found = bp.parts.find((p) => p.uid === uid);
         if (found) {
           found.stage = Number((sel as HTMLSelectElement).value);
-          this.callbacks.onChange();
+          this.markBlueprintModified(false);
         }
       });
     });
@@ -1260,7 +1300,7 @@ export class BuilderView {
           this.renderLeftSidebar();
           this.renderTutorialGuide();
         }
-        this.callbacks.onChange();
+        this.markBlueprintModified(true);
         this.renderRightSidebar();
       } else if (this.tool.kind !== 'select' && !this.isGuidedBuild()) {
         this.tool = { kind: 'select' };
@@ -1280,7 +1320,7 @@ export class BuilderView {
           if (this.isMovingSubtreeOverlapping()) return; // block dropping into overlap
           this.movingSubtree = null;
           bp.isBootstrap = false;
-          this.callbacks.onChange();
+          this.markBlueprintModified(true);
           this.renderRightSidebar();
         } else {
           const hitPart = this.findPartAt(w);
@@ -1296,7 +1336,7 @@ export class BuilderView {
           if (this.mirrorSymmetry && Math.abs(w.x) >= 0.2) {
             this.deleteAt({ x: -w.x, y: w.y });
           }
-          this.callbacks.onChange();
+          this.markBlueprintModified(true);
           this.renderRightSidebar();
         }
         return;
@@ -1340,7 +1380,7 @@ export class BuilderView {
         } else {
           bp.isBootstrap = false;
         }
-        this.callbacks.onChange();
+        this.markBlueprintModified(true);
         this.renderRightSidebar();
         return;
       }
@@ -1380,7 +1420,7 @@ export class BuilderView {
             }
             bp.isBootstrap = false;
             this.dragStartAnchor = null;
-            this.callbacks.onChange();
+            this.markBlueprintModified(true);
             this.renderRightSidebar();
           } else {
             this.dragStartAnchor = null;
@@ -1489,10 +1529,13 @@ export class BuilderView {
     }
 
     const bp = this.state.currentBlueprint;
+    const needStress = Boolean(this.shakeTest || (this.showStressOverlay && !this.isGuidedBuild()));
     const stressReport = this.shakeTest
       ? this.shakeTest.report
-      : computeJointStressReport(bp, this.state.scaleConfig, this.state.unlockedTechIds);
-    const overloadedSet = new Set(stressReport.overloadedUids);
+      : needStress
+        ? this.getStressReport()
+        : null;
+    const overloadedSet = new Set(stressReport?.overloadedUids ?? []);
     const shakeElapsed = this.shakeTest?.elapsed ?? 0;
     const shakeFailureT = this.shakeTest && shakeElapsed >= 0.85 ? shakeElapsed - 0.85 : 0;
     const shakeVibScale = this.shakeTest && !acc.reducedMotion ? Math.min(1, shakeElapsed * 3) : 0;
@@ -1596,7 +1639,7 @@ export class BuilderView {
 
     // Joint Stress Heatmap Overlay (green = safe, amber = strained, crimson = predicted failure!)
     const stressLabels: { sx: number; sy: number; text: string; color: string }[] = [];
-    if ((this.showStressOverlay || this.shakeTest) && !this.isGuidedBuild()) {
+    if (stressReport && (this.showStressOverlay || this.shakeTest) && !this.isGuidedBuild()) {
       for (const j of stressReport.joints) {
         const col =
           j.severity === 'critical' ? pal.bad : j.severity === 'strained' ? pal.warn : pal.good;

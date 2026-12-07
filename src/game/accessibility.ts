@@ -64,16 +64,27 @@ export const COLORBLIND_PALETTES: Record<ColorblindMode, SemanticPalette> = {
   },
 };
 
-export function createDefaultAccessibility(): AccessibilitySettings {
-  const prefersReduced =
+let cachedPrefersReduced: boolean | null = null;
+function detectPrefersReducedMotion(): boolean {
+  if (cachedPrefersReduced !== null) return cachedPrefersReduced;
+  cachedPrefersReduced =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return cachedPrefersReduced;
+}
+
+export function createDefaultAccessibility(): AccessibilitySettings {
+  const prefersReduced = detectPrefersReducedMotion();
 
   return {
     autoGrabEnabled: true,
     autoDeployTactical: false,
     autoSlowOnRelic: true,
+    thermalAutoBrake: true,
+    defaultGuidance: true,
+    defaultSas: true,
+    defaultAutoDefense: true,
     slowMoToggleMode: false,
     screenShakeIntensity: prefersReduced ? 0 : 1,
     reducedMotion: prefersReduced,
@@ -94,6 +105,10 @@ export function getAccessibility(state?: Partial<GameState> | null): Accessibili
     autoGrabEnabled: saved.autoGrabEnabled ?? base.autoGrabEnabled,
     autoDeployTactical: Boolean(saved.autoDeployTactical),
     autoSlowOnRelic: saved.autoSlowOnRelic ?? base.autoSlowOnRelic,
+    thermalAutoBrake: saved.thermalAutoBrake ?? base.thermalAutoBrake,
+    defaultGuidance: saved.defaultGuidance ?? base.defaultGuidance,
+    defaultSas: saved.defaultSas ?? base.defaultSas,
+    defaultAutoDefense: saved.defaultAutoDefense ?? base.defaultAutoDefense,
     slowMoToggleMode: Boolean(saved.slowMoToggleMode),
     screenShakeIntensity:
       typeof saved.screenShakeIntensity === 'number'

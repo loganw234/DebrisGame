@@ -5,6 +5,7 @@ import {
   getAccessibility,
 } from './game/accessibility';
 import { sfx } from './game/audio';
+import { sanitizeBlueprintName } from './game/blueprintShare';
 import {
   FIRST_DUST_JAR_EXHIBIT,
   MOON_DUST_EXHIBIT,
@@ -196,7 +197,23 @@ function loadState(): GameState {
       mergedCleanup['shrapnel'] = rawCleanup['sso'];
     }
     const hydratedBp = parsed.currentBlueprint ?? fresh.currentBlueprint;
+    hydratedBp.name = sanitizeBlueprintName(hydratedBp.name, 'Orbital Rig');
+    const hydratedSavedBps =
+      parsed.savedBlueprints && parsed.savedBlueprints.length > 0
+        ? parsed.savedBlueprints.map((sb) => ({
+            ...sb,
+            name: sanitizeBlueprintName(sb.name, 'Saved Rig'),
+          }))
+        : [JSON.parse(JSON.stringify(hydratedBp)) as CraftBlueprint];
     const hydratedSites = parsed.launchSites ?? fresh.launchSites;
+    for (const ls of hydratedSites) {
+      if (ls.assignedBlueprintName) {
+        ls.assignedBlueprintName = sanitizeBlueprintName(ls.assignedBlueprintName, 'Assigned Craft');
+      }
+      if (ls.assignedBlueprint) {
+        ls.assignedBlueprint.name = sanitizeBlueprintName(ls.assignedBlueprint.name, 'Assigned Craft');
+      }
+    }
     const defaultProven = new Set<string>(parsed.provenShellIds ?? []);
     if (defaultProven.size === 0 && missionCount > 0) {
       defaultProven.add('vleo');
@@ -219,10 +236,7 @@ function loadState(): GameState {
       ...parsed,
       scaleConfig: mergedScale,
       currentBlueprint: hydratedBp,
-      savedBlueprints:
-        parsed.savedBlueprints && parsed.savedBlueprints.length > 0
-          ? parsed.savedBlueprints
-          : [JSON.parse(JSON.stringify(hydratedBp)) as CraftBlueprint],
+      savedBlueprints: hydratedSavedBps,
       provenShellIds: [...defaultProven],
       ringCleanup: mergedCleanup,
       newspapers: hydratedPapers,
@@ -685,10 +699,18 @@ class DebrisGameApp {
           this.mountScreen('settings');
         },
         () => {
+          // Preserve Accessibility & Audio preferences across campaign progress resets!
+          const preservedAccessibility = { ...getAccessibility(this.state) };
+          const preservedVolume = this.state.audioVolume ?? 0.75;
+          const preservedMuted = Boolean(this.state.audioMuted);
           localStorage.removeItem(SAVE_KEY);
           this.state = createFreshState();
-          applyAccessibilityDocumentAttrs(getAccessibility(this.state));
-          sfx.setAudioSettings(this.state.audioVolume ?? 0.75, Boolean(this.state.audioMuted));
+          this.state.accessibility = preservedAccessibility;
+          this.state.audioVolume = preservedVolume;
+          this.state.audioMuted = preservedMuted;
+          applyAccessibilityDocumentAttrs(this.state.accessibility);
+          sfx.setAudioSettings(preservedVolume, preservedMuted);
+          this.save();
           this.mountScreen('builder');
           this.playOpeningIncident();
         },
@@ -922,22 +944,35 @@ class DebrisGameApp {
         s.catalogReturned.some((c) => c.isPlayerDebris) ||
         s.catalogMuseumReturned.some((c) => c.isPlayerDebris)
       ) {
-        // Attach the actual Orbital Gazette headline from when a prior craft broke up / stranded!
-        const wreckPaper = (this.state.newspapers ?? [])
-          .slice()
-          .reverse()
-          .find(
-            (n) =>
-              n.headline.includes('NEW SOURCE OF DEBRIS') ||
-              n.headline.includes('EXPANDS COLLECTION') ||
-              n.tag === 'mission'
-          );
+        // Attach the exact Orbital Gazette headline from when that wreck was stranded/broken up!
+        const papers = this.state.newspapers ?? [];
+        const exactMissionPaper =
+          s.ownWreckOriginMissionNumber !== undefined
+            ? papers.find((n) => n.missionNumber === s.ownWreckOriginMissionNumber)
+            : undefined;
+        const wreckPaper =
+          exactMissionPaper ??
+          papers
+            .slice()
+            .reverse()
+            .find(
+              (n) =>
+                n.headline.includes('NEW SOURCE OF DEBRIS') ||
+                n.headline.includes('EXPANDS COLLECTION') ||
+                n.headline.includes('BREAKUP') ||
+                n.headline.includes('STRANDED') ||
+                n.headline.includes('SHED')
+            );
+        const clipHeadline =
+          s.ownWreckOriginHeadline ??
+          wreckPaper?.headline ??
+          'CLEANUP CREW LOCATES NEW SOURCE OF DEBRIS';
         upsertRecord(
           OWN_WRECK_EXHIBIT,
           'museum',
           OWN_WRECK_EXHIBIT.salvageValue,
           OWN_WRECK_EXHIBIT.researchValue,
-          wreckPaper?.headline ?? 'CLEANUP CREW LOCATES NEW SOURCE OF DEBRIS'
+          clipHeadline
         );
       }
     }
@@ -965,6 +1000,16 @@ class DebrisGameApp {
     // Generate reactive front-page Orbital Gazette issue with the player's actual run snapshot!
     const issue = evaluateMissionNewspaper(this.state, s, prevRingCleanup);
     if (issue) {
+      // Stamp the actual front-page headline directly onto any wreck logged during this mission!
+      if (s.playerDebrisCreated) {
+        const pd = this.state.persistentPlayerDebris.find(
+          (w) => w.catalog?.catalogId === s.playerDebrisCreated?.catalogId
+        );
+        if (pd) {
+          pd.originHeadline = issue.headline;
+          pd.originMissionNumber = s.missionNumber;
+        }
+      }
       this.pushNewspaper(issue);
 
       if (issue.tag === 'finale') {

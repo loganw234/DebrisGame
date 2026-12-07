@@ -147,24 +147,35 @@ function wrapCanvasText(
   lineHeight: number,
   maxLines = 12
 ): number {
-  const words = text.split(/\s+/);
-  let line = '';
-  let curY = y;
-  let count = 0;
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return y;
+  const lines: string[] = [];
+  let current = '';
   for (let i = 0; i < words.length; i++) {
-    const test = line ? `${line} ${words[i]}` : words[i];
-    if (ctx.measureText(test).width > maxWidth && line) {
-      ctx.fillText(line, x, curY);
-      curY += lineHeight;
-      count += 1;
-      line = words[i];
-      if (count >= maxLines - 1) break;
+    const word = words[i];
+    const test = current ? `${current} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && current) {
+      if (lines.length >= maxLines - 1) {
+        let clipped = `${current} ${words.slice(i).join(' ')}`;
+        while (clipped.length > 4 && ctx.measureText(`${clipped}…`).width > maxWidth) {
+          clipped = clipped.slice(0, -1).trimEnd();
+        }
+        lines.push(`${clipped}…`);
+        current = '';
+        break;
+      }
+      lines.push(current);
+      current = word;
     } else {
-      line = test;
+      current = test;
     }
   }
-  if (line && count < maxLines) {
-    ctx.fillText(line, x, curY);
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  let curY = y;
+  for (const ln of lines) {
+    ctx.fillText(ln, x, curY);
     curY += lineHeight;
   }
   return curY;
@@ -246,10 +257,10 @@ export async function renderGazettePngDataUrl(issue: NewspaperIssue): Promise<st
   ctx.textAlign = 'left';
 
   // Two-column body: Left = Telemetry Snapshot, Right = Story & Ground Control Quote
-  const colY = Math.max(246, afterSubY + 12);
+  const colY = Math.max(244, afterSubY + 10);
   const photoX = 44;
   const photoW = 456;
-  const photoH = 258;
+  const photoH = 240;
 
   ctx.fillStyle = '#0a1420';
   ctx.fillRect(photoX, colY, photoW, photoH);
@@ -289,19 +300,20 @@ export async function renderGazettePngDataUrl(issue: NewspaperIssue): Promise<st
     ctx.fillText('ORBITAL GAZETTE ARCHIVE TELEMETRY', photoX + 16, colY + 26);
   }
 
-  // Photo caption bar
+  // Photo caption bar (generous 3-line capacity so long captions never clip!)
+  const capBarH = 50;
   ctx.fillStyle = '#18212b';
-  ctx.fillRect(photoX, colY + photoH, photoW, 38);
+  ctx.fillRect(photoX, colY + photoH, photoW, capBarH);
   ctx.fillStyle = '#dce8f4';
-  ctx.font = '12px "Cascadia Code", monospace';
+  ctx.font = '11.5px "Cascadia Code", monospace';
   wrapCanvasText(
     ctx,
     issue.snapshotCaption ?? 'Telemetry camera snapshot from prior mission.',
     photoX + 10,
-    colY + photoH + 17,
+    colY + photoH + 16,
     photoW - 20,
     14,
-    2
+    3
   );
 
   // Right column copy

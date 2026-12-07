@@ -561,7 +561,8 @@ export function computeJointStressReport(
   unlockedTechIds?: string[]
 ): CraftStressReport {
   const stats = computeCraftStats(bp, scaleCfg, unlockedTechIds);
-  const launchG = Math.max(1.0, stats.hasEngine ? stats.twr : 1.0);
+  const { thrustMul } = getPropulsionScale(scaleCfg);
+  const launchG = Math.max(1.0, stats.hasEngine ? stats.twr / Math.max(1, thrustMul) : 1.0);
   const joints: JointStressEntry[] = [];
   const overloadedSet = new Set<string>();
 
@@ -654,15 +655,16 @@ export function computeJointStressReport(
     const rootPt = aDist <= bDist ? pan.a : pan.b;
     const tipPt = aDist <= bDist ? pan.b : pan.a;
     const span = Math.hypot(pan.b.x - pan.a.x, pan.b.y - pan.a.y);
-    const { mass } = getPanelMassAndCost(pan.a, pan.b, pan.material, pan.thickness);
-    const mat = PANEL_MATERIALS[pan.material];
-    const lever = Math.max(0.4, Math.abs(tipPt.x) - Math.abs(rootPt.x) * 0.35 + span * 0.55);
+    const { mass, maxHp } = getPanelMassAndCost(pan.a, pan.b, pan.material, pan.thickness);
+    const lever = Math.max(0.45, span * 0.5 + Math.max(0, Math.abs(tipPt.x) - Math.abs(rootPt.x)) * 0.35);
     const braceCount = countNearbyTrusses(rootPt.x, rootPt.y, tipPt.x, tipPt.y);
-    const braceRelief = 1 / (1 + braceCount * 0.95);
-    // Wide unbraced panels under high-TWR boosters bend hard at the root!
-    const panelCapacity = Math.max(90, mat.hpPerThickness * pan.thickness * 1.15);
+    // Triangulating a panel tip with a structural truss converts cantilever bending into axial compression
+    const braceRelief = 1 / (1 + braceCount * 1.35);
+    // Panel root capacity scales with actual panel structural HP (calibrated so braced starter scoops pass cleanly
+    // while unbraced wide cantilevers under high-TWR boosters exceed 100% and snap on liftoff!)
+    const panelCapacity = Math.max(180, maxHp * 3.1);
     const loadRatio = Number(
-      (((mass * lever * (1 + span * 0.38) * launchG * 1.45) * braceRelief) / panelCapacity).toFixed(2)
+      (((mass * lever * (1 + span * 0.28) * launchG) * braceRelief) / panelCapacity).toFixed(2)
     );
     const severity: JointStressEntry['severity'] =
       loadRatio > 0.95 ? 'critical' : loadRatio >= 0.55 ? 'strained' : 'safe';

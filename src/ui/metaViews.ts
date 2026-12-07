@@ -4,6 +4,7 @@ import {
   getAccessibility,
 } from '../game/accessibility';
 import { sfx } from '../game/audio';
+import { escapeHtml } from '../game/blueprintShare';
 import { TOTAL_CATALOG_OBJECTS } from '../game/catalog';
 import { makeShellsForRadius, SCALE_PRESETS } from '../game/config';
 import { PARTS, TECH_TREE } from '../game/parts';
@@ -97,7 +98,7 @@ export function renderRdAndCatalogView(
               : ls.active
                 ? `
                   <div class="kv-grid">
-                    <span class="k">Repeating Mission</span><span class="v val-cyan">${ls.assignedBlueprintName}</span>
+                    <span class="k">Repeating Mission</span><span class="v val-cyan">${escapeHtml(ls.assignedBlueprintName ?? 'Assigned Craft')}</span>
                     <span class="k">Yield / Cycle</span><span class="v val-green">+$${ls.provenCashPerCycle} · +${ls.provenResearchPerCycle} RP</span>
                   </div>
                   <div class="bar-track"><div class="bar-fill green" style="width:${pct}%;"></div></div>
@@ -145,8 +146,8 @@ export function renderRdAndCatalogView(
                       : 'RETURNED'
               }</span>
             </div>
-            <strong>${r.name}</strong>
-            <div class="part-desc">${r.story}</div>
+            <strong>${escapeHtml(r.name)}</strong>
+            <div class="part-desc">${escapeHtml(r.story)}</div>
             <div class="mono muted" style="font-size:10.5px;">Mission #${r.missionNumber} · +$${r.rewardCash} · +${r.rewardResearch} RP</div>
           </div>
         `
@@ -160,11 +161,11 @@ export function renderRdAndCatalogView(
           (pw) => `
           <div class="card" style="border-color:rgba(255,92,108,0.5);">
             <div style="display:flex;justify-content:space-between;">
-              <span class="mono val-red">${pw.catalog?.catalogId ?? pw.id}</span>
+              <span class="mono val-red">${escapeHtml(pw.catalog?.catalogId ?? pw.id)}</span>
               <span class="badge red">ORBITING HAZARD</span>
             </div>
-            <strong>${pw.catalog?.name ?? 'Stranded Craft'}</strong>
-            <div class="part-desc">${pw.catalog?.story ?? ''}</div>
+            <strong>${escapeHtml(pw.catalog?.name ?? 'Stranded Craft')}</strong>
+            <div class="part-desc">${escapeHtml(pw.catalog?.story ?? '')}</div>
           </div>
         `
         )
@@ -301,6 +302,31 @@ export function renderScaleSettingsView(
         </label>
 
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="cfg-thermal-autobrake" ${acc.thermalAutoBrake ? 'checked' : ''} style="margin-top:2px;" />
+          <span>
+            <strong>Thermal Overspeed Auto-Brake on Throttle Cut</strong><br/>
+            <span class="muted">When you kill throttle <strong>[X]</strong> while overspeeding or diving hot, automatically bleeds excess speed back into the safe thermal band. Turn OFF for pure Newtonian speed management.</span>
+          </span>
+        </label>
+
+        <div class="divider"></div>
+        <div class="mono muted" style="font-size:10px;letter-spacing:0.06em;">FLIGHT START DEFAULTS (TOGGLEABLE MID-FLIGHT WITH [G] / [F] / [C])</div>
+        <div class="btn-row" style="gap:12px;margin-top:2px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="cfg-def-guidance" ${acc.defaultGuidance ? 'checked' : ''} />
+            <span>Guidance Autopilot [G]</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="cfg-def-sas" ${acc.defaultSas ? 'checked' : ''} />
+            <span>SAS Stability [F]</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="cfg-def-autopd" ${acc.defaultAutoDefense ? 'checked' : ''} />
+            <span>Auto Point-Defense [C]</span>
+          </label>
+        </div>
+
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin-top:6px;">
           <input type="checkbox" id="cfg-slowmo-toggle" ${acc.slowMoToggleMode ? 'checked' : ''} style="margin-top:2px;" />
           <span>
             <strong>Toggle Slow-Mo Mode (One-Handed Friendly)</strong><br/>
@@ -339,7 +365,7 @@ export function renderScaleSettingsView(
           <input type="checkbox" id="cfg-reduced-motion" ${acc.reducedMotion ? 'checked' : ''} style="margin-top:2px;" />
           <span>
             <strong>Reduced Motion</strong><br/>
-            <span class="muted">Disables camera shake, sudden Impact Slow-Mo zoom lunges, expanding shockwave flashes, and pulsing UI animations.</span>
+            <span class="muted">Disables camera shake, sudden camera zoom lunges &amp; pans, expanding shockwave flashes, and pulsing UI animations while keeping helpful slow-mo reaction time intact.</span>
           </span>
         </label>
 
@@ -483,35 +509,47 @@ export function renderScaleSettingsView(
   root.querySelectorAll('[data-assist-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = btn.getAttribute('data-assist-preset');
+      // Never silently turn Reduced Motion off when applying a flight-assist preset!
+      const keepReducedMotion = acc.reducedMotion;
       if (preset === 'relaxed') {
         acc.autoGrabEnabled = true;
         acc.autoDeployTactical = true;
         acc.autoSlowOnRelic = true;
+        acc.thermalAutoBrake = true;
+        acc.defaultGuidance = true;
+        acc.defaultSas = true;
+        acc.defaultAutoDefense = true;
         acc.slowMoToggleMode = true;
         acc.simpleHud = true;
-        acc.screenShakeIntensity = 0.35;
-        acc.reducedMotion = false;
+        acc.screenShakeIntensity = keepReducedMotion ? 0 : 0.35;
         acc.physicsTolerance = 1.35;
         acc.visualAudioCues = true;
       } else if (preset === 'standard') {
         acc.autoGrabEnabled = true;
         acc.autoDeployTactical = false;
         acc.autoSlowOnRelic = true;
+        acc.thermalAutoBrake = true;
+        acc.defaultGuidance = true;
+        acc.defaultSas = true;
+        acc.defaultAutoDefense = true;
         acc.slowMoToggleMode = false;
         acc.simpleHud = false;
-        acc.screenShakeIntensity = 1.0;
-        acc.reducedMotion = false;
+        acc.screenShakeIntensity = keepReducedMotion ? 0 : 1.0;
         acc.physicsTolerance = 1.0;
       } else if (preset === 'manual') {
         acc.autoGrabEnabled = false;
         acc.autoDeployTactical = false;
         acc.autoSlowOnRelic = false;
+        acc.thermalAutoBrake = false;
+        acc.defaultGuidance = false;
+        acc.defaultSas = false;
+        acc.defaultAutoDefense = false;
         acc.slowMoToggleMode = false;
         acc.simpleHud = false;
-        acc.screenShakeIntensity = 1.0;
-        acc.reducedMotion = false;
+        acc.screenShakeIntensity = keepReducedMotion ? 0 : 1.0;
         acc.physicsTolerance = 1.0;
       }
+      acc.reducedMotion = keepReducedMotion;
       state.accessibility = { ...acc };
       applyAccessibilityDocumentAttrs(state.accessibility);
       onUpdate();
@@ -532,6 +570,30 @@ export function renderScaleSettingsView(
 
   root.querySelector('#cfg-autoslow')?.addEventListener('change', (e) => {
     acc.autoSlowOnRelic = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-thermal-autobrake')?.addEventListener('change', (e) => {
+    acc.thermalAutoBrake = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-def-guidance')?.addEventListener('change', (e) => {
+    acc.defaultGuidance = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-def-sas')?.addEventListener('change', (e) => {
+    acc.defaultSas = (e.target as HTMLInputElement).checked;
+    state.accessibility = { ...acc };
+    onUpdate();
+  });
+
+  root.querySelector('#cfg-def-autopd')?.addEventListener('change', (e) => {
+    acc.defaultAutoDefense = (e.target as HTMLInputElement).checked;
     state.accessibility = { ...acc };
     onUpdate();
   });

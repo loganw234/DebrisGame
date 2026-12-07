@@ -1,3 +1,4 @@
+import { escapeHtml } from '../game/blueprintShare';
 import { computeCraftStats } from '../game/craftPhysics';
 import {
   getEffectiveTechResearchCost,
@@ -91,7 +92,7 @@ export class TechTreeView {
         const bpOpts = blueprintChoices
           .map(
             (bp, idx) =>
-              `<option value="${idx}" ${bp.name === selectedBpName ? 'selected' : ''}>${bp.name}${idx === 0 ? ' (Current Bench)' : ''}</option>`
+              `<option value="${idx}" ${bp.name === selectedBpName ? 'selected' : ''}>${escapeHtml(bp.name)}${idx === 0 ? ' (Current Bench)' : ''}</option>`
           )
           .join('');
 
@@ -137,7 +138,7 @@ export class TechTreeView {
                     ls.active
                       ? `
                         <div class="kv-grid">
-                          <span class="k">Active Craft</span><span class="v val-cyan">${ls.assignedBlueprint?.name ?? ls.assignedBlueprintName}</span>
+                          <span class="k">Active Craft</span><span class="v val-cyan">${escapeHtml(ls.assignedBlueprint?.name ?? ls.assignedBlueprintName ?? 'Assigned Craft')}</span>
                           <span class="k">Yield / Cycle</span><span class="v val-green">+$${ls.provenCashPerCycle} · +${ls.provenResearchPerCycle} RP</span>
                         </div>
                         <div class="bar-track"><div class="bar-fill ${ls.paused ? 'amber' : 'green'}" style="width:${pct}%;"></div></div>

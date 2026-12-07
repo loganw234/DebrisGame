@@ -1,7 +1,7 @@
 import * as planck from 'planck';
 import { describe, expect, it, vi } from 'vitest';
 import { COLORBLIND_PALETTES, getAccessibility } from './accessibility';
-import { decodeBlueprintCode, encodeBlueprintCode } from './blueprintShare';
+import { decodeBlueprintCode, encodeBlueprintCode, escapeHtml } from './blueprintShare';
 import {
   CURATED_ARTIFACTS,
   getCatalogEntryByNumber,
@@ -48,7 +48,7 @@ import {
   PARTS,
   TECH_TREE,
 } from './parts';
-import { FlightSimulation } from './simulation';
+import { FlightSimulation, LiveDebris } from './simulation';
 import {
   createEmptyTutorialBlueprint,
   evaluateTutorialBuildStep,
@@ -2013,8 +2013,9 @@ describe('DebrisGame core physics & catalog', () => {
 
     const sim = new FlightSimulation(state);
     sim.severFixtureByUid('rm_cork', 'impact');
-    // Under Reduced Motion, sudden Impact Slow-Mo camera lunge must NOT fire!
-    expect(sim.impactFocus).toBeNull();
+    // Under Reduced Motion, slow-mo reaction time stays active while camera zoom lunge/pan is suppressed!
+    expect(sim.impactFocus).not.toBeNull();
+    expect(sim.impactFocus?.suppressCameraLunge).toBe(true);
   });
 
   it('computes Bench Joint Stress scaling with thrust/width and relieved by truss bracing or gentler engines', () => {
@@ -2232,7 +2233,7 @@ describe('DebrisGame core physics & catalog', () => {
     sim.killThrottle();
 
     let sawAutoBraking = false;
-    for (let i = 0; i < 240 && !sim.finished; i++) {
+    for (let i = 0; i < 300 && !sim.finished; i++) {
       sim.step(1 / 60, {
         throttleUp: false,
         throttleDown: false,
@@ -2292,5 +2293,402 @@ describe('DebrisGame core physics & catalog', () => {
     expect(sim.effectiveThrottle).toBe(0);
     // Normal orbital coasting with zero fuel should NOT trigger thermal auto-braking
     expect(sim.thermalAutoBraking).toBe(false);
+  });
+
+  it('sanitizes XSS names and rejects prototype/invalid part & material IDs in blueprint share codes', () => {
+    const bp = createStarterScoopBlueprint();
+    bp.name = '<img src=x onerror=alert(1)>My Rig';
+    const encoded = encodeBlueprintCode(bp);
+    const decoded = decodeBlueprintCode(encoded);
+    expect(decoded.error).toBeUndefined();
+    expect(decoded.blueprint?.name).not.toContain('<');
+    expect(decoded.blueprint?.name).not.toContain('>');
+    expect(escapeHtml('<script>"test"</script>')).toBe('&lt;script&gt;&quot;test&quot;&lt;/script&gt;');
+
+    // Craft a malicious DG1 payload with prototype key "toString" as part ID
+    const protoPartPayload = btoa(
+      JSON.stringify({ v: 1, n: 'Bad', a: false, p: [['toString', 0, 0, 0, 1]], t: [], f: [] })
+    );
+    expect(decodeBlueprintCode(`DG1:${protoPartPayload}`).error).toBeTruthy();
+
+    // Craft a DG1 payload with an invalid panel material (must reject, not silently default to cork!)
+    const badMatPayload = btoa(
+      JSON.stringify({
+        v: 1,
+        n: 'BadMat',
+        a: false,
+        p: [['pod_starter', 0, 0, 0, 1]],
+        t: [],
+        f: [[-1, 1, -2, 2, 'unobtanium', 0.25]],
+      })
+    );
+    expect(decodeBlueprintCode(`DG1:${badMatPayload}`).error).toContain('Unknown panel material');
+  });
+
+  it('rates stock Cork-Scoop Mk1 safe on Bench and collapses unbraced mega-wings under real liftoff G-load', () => {
+    const state = makeTestState('compact');
+    const stockScoop = createStarterScoopBlueprint();
+    const stockStress = computeJointStressReport(stockScoop, state.scaleConfig);
+    expect(stockStress.maxLoadRatio).toBeLessThan(0.75);
+    expect(stockStress.overloadedUids.length).toBe(0);
+
+    // Unbraced mega-wide cork wings on a Titan Heavy Booster MUST snap on real high-G liftoff!
+    const fragileBp = createStarterScoopBlueprint();
+    fragileBp.parts.find((p) => p.defId === 'engine_starter')!.defId = 'engine_heavy';
+    fragileBp.trusses = [];
+    fragileBp.panels = [
+      { uid: 'mega_L', a: { x: -0.7, y: 1.5 }, b: { x: -4.9, y: 2.1 }, material: 'cork', thickness: 0.34 },
+      { uid: 'mega_R', a: { x: 0.7, y: 1.5 }, b: { x: 4.9, y: 2.1 }, material: 'cork', thickness: 0.34 },
+    ];
+    state.currentBlueprint = fragileBp;
+    const sim = new FlightSimulation(state);
+    sim.guidanceEnabled = false;
+    sim.launched = true;
+    sim.throttle = 1.0;
+
+    for (let i = 0; i < 60 && !sim.finished; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        aimWorldX: 0,
+        aimWorldY: 2000,
+      });
+    }
+    const brokenPanels = sim.fixtures.filter((f) => f.meta.kind === 'panel' && f.meta.broken);
+    expect(brokenPanels.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('phase-aligns Marked Vanguard Paint Fleck (EDU-0002) ahead of VLEO cruise so a course nudge reaches it', () => {
+    const state = makeTestState('compact');
+    state.tutorialStep = 'completed';
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+
+    const vleo = state.scaleConfig.shells[0];
+    const rCraft = state.scaleConfig.planetRadius + vleo.targetAlt;
+    const vCirc = Math.sqrt(sim.mu / rCraft);
+    // Simulate arriving at VLEO partway around the planet (far from initial spawn angle!)
+    const theta = 1.1;
+    sim.craftBody.setTransform(
+      planck.Vec2(rCraft * Math.sin(theta) - sim.originX, rCraft * Math.cos(theta) - sim.originY),
+      0
+    );
+    sim.craftBody.setLinearVelocity(planck.Vec2(Math.cos(theta) * vCirc, -Math.sin(theta) * vCirc));
+
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: 0,
+      aimWorldY: rCraft,
+    });
+
+    const fleck = sim.debris.find((d) => !d.removed && d.catalog?.catalogId === 'EDU-0002');
+    expect(fleck).toBeTruthy();
+    const cp = sim.getCraftWorldPos();
+    const dist = Math.hypot(fleck!.x - cp.x, fleck!.y - cp.y);
+    expect(dist).toBeGreaterThan(70);
+    expect(dist).toBeLessThan(135);
+  });
+
+  it('deploys Auto-Sail/Auto-Net onto the exact triggering conjunction/relic rather than closer random scrap', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_dragsail');
+    state.accessibility = {
+      ...getAccessibility(state),
+      autoDeployTactical: true,
+    };
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push({ uid: 'sail1', defId: 'dragsail_launcher', x: 1.0, y: 0.4, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 265;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    const closerScrap: LiveDebris = {
+      id: 'closer_scrap',
+      tier: 'medium',
+      shellId: 'vleo',
+      x: cp.x + 12,
+      y: cp.y,
+      vx: vCirc,
+      vy: 0,
+      angle: 0,
+      omega: 0.1,
+      mass: 22,
+      radius: 0.8,
+      material: 'panel scrap',
+      color: '#b5cce0',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    const conjTarget: LiveDebris = {
+      id: 'conj_target_a',
+      tier: 'catalog',
+      shellId: 'vleo',
+      x: cp.x + 30,
+      y: cp.y,
+      vx: vCirc,
+      vy: 0,
+      angle: 0,
+      omega: 0.4,
+      mass: 35,
+      radius: 1.0,
+      material: 'derelict stage',
+      color: '#c8b2ff',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    const conjTargetB: LiveDebris = {
+      id: 'conj_target_b',
+      tier: 'catalog',
+      shellId: 'vleo',
+      x: cp.x + 85,
+      y: cp.y + 10,
+      vx: vCirc * 0.9,
+      vy: 0,
+      angle: 0,
+      omega: 0.3,
+      mass: 30,
+      radius: 0.9,
+      material: 'derelict stage B',
+      color: '#c8b2ff',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    sim.debris = [closerScrap, conjTarget, conjTargetB];
+    sim.activeConjunction = {
+      id: 'conj_test',
+      shellId: 'vleo',
+      debrisIdA: 'conj_target_a',
+      debrisIdB: 'conj_target_b',
+      timeRemainingSec: 12,
+      resolved: false,
+      prevented: false,
+    };
+
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: cp.x,
+      aimWorldY: cp.y,
+    });
+
+    expect(conjTarget.dragSailDeployed).toBe(true);
+    expect(closerScrap.dragSailDeployed).toBeFalsy();
+  });
+
+  it('allows manual Tractor sling release under Auto-Grab without re-grabbing and avoids double cleanup credit', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_magnet');
+    state.accessibility = {
+      ...getAccessibility(state),
+      autoGrabEnabled: true,
+    };
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push({ uid: 'mag1', defId: 'magnet_coil', x: 1.0, y: 0.8, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 265;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    // Put a small scrap on a suborbital decay velocity held manually by Tractor Beam
+    const slung: LiveDebris = {
+      id: 'slung_scrap',
+      tier: 'small',
+      shellId: 'vleo',
+      x: cp.x + 12,
+      y: cp.y,
+      vx: 10, // far below circular -> perigee drops straight into atmosphere!
+      vy: -25,
+      angle: 0,
+      omega: 0,
+      mass: 2.5,
+      radius: 0.4,
+      material: 'bolt',
+      color: '#f5b942',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    sim.debris = [slung];
+
+    // Step 1: hold manual magnet to promote & hold target
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: true,
+      aimWorldX: slung.x,
+      aimWorldY: slung.y,
+    });
+    sim.tractorTarget = slung;
+    // Step 2: still holding manual magnet
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: true,
+      aimWorldX: slung.x,
+      aimWorldY: slung.y,
+    });
+    // Step 3: release manual magnet while Auto-Grab is ON!
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: slung.x,
+      aimWorldY: slung.y,
+    });
+    expect(sim.tractorTarget).toBeNull();
+    expect(slung.ejectedCreditGiven).toBe(true);
+    expect((slung.autoGrabIgnoreUntilSec ?? 0)).toBeGreaterThan(sim.elapsedSec);
+  });
+
+  it('respects thermalAutoBrake opt-out and Full Manual per-flight assist defaults', () => {
+    const state = makeTestState('compact');
+    state.tutorialStep = 'completed';
+    state.accessibility = {
+      ...getAccessibility(state),
+      thermalAutoBrake: false,
+      defaultGuidance: false,
+      defaultSas: false,
+      defaultAutoDefense: false,
+      autoGrabEnabled: false,
+    };
+    const sim = new FlightSimulation(state);
+    expect(sim.guidanceEnabled).toBe(false);
+    expect(sim.sasEnabled).toBe(false);
+    expect(sim.autoDefenseEnabled).toBe(false);
+    expect(sim.autoGrabEnabled).toBe(false);
+
+    sim.launched = true;
+    const rOrb = state.scaleConfig.planetRadius + 265;
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(sim.planEstimate.maxSafeSpeed * 1.4, 0));
+    sim.killThrottle();
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: 0,
+      aimWorldY: rOrb,
+    });
+    expect(sim.thermalAutoBraking).toBe(false);
+  });
+
+  it('credits ringCleanupGained only once when winch-secured small items return safely to landing', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_magnet');
+    state.accessibility = { ...getAccessibility(state), autoGrabEnabled: true };
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push({ uid: 'mag1', defId: 'magnet_coil', x: 1.0, y: 0.8, rotation: 0, stage: 1 });
+    state.currentBlueprint = bp;
+
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 265;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.craftBody.setTransform(planck.Vec2(0, rOrb - sim.originY), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+    const cp = sim.getCraftWorldPos();
+
+    // Place a single small bolt right next to the magnet mount so Auto-Grab secures it immediately
+    sim.debris = [
+      {
+        id: 'single_bolt',
+        tier: 'small',
+        shellId: 'vleo',
+        x: cp.x + 2.4,
+        y: cp.y + 0.8,
+        vx: vCirc,
+        vy: 0,
+        angle: 0,
+        omega: 0,
+        mass: 2.0,
+        radius: 0.3,
+        material: 'bolt',
+        color: '#f5b942',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      },
+    ];
+
+    for (let i = 0; i < 40 && sim.winchSecuredCount === 0; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: false,
+        magnetActive: false,
+        aimWorldX: cp.x,
+        aimWorldY: cp.y,
+      });
+    }
+    expect(sim.winchSecuredCount).toBe(1);
+    const midFlightCleanup = sim.ringCleanupGained['vleo'] ?? 0;
+    expect(midFlightCleanup).toBeCloseTo(1.15, 2);
+
+    // Trigger safe landing with zero additional dust/fragments — ringCleanupGained must NOT double!
+    sim.dustCaptured = 0;
+    sim.maxAltitudeReached = 265;
+    sim.debris = [];
+    const padR = state.scaleConfig.planetRadius + 0.05;
+    sim.originX = 0;
+    sim.originY = padR;
+    sim.craftBody.setTransform(planck.Vec2(0, 0), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(0, -3));
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: 0,
+      aimWorldY: padR,
+    });
+    expect(sim.summary?.outcome).toBe('landed');
+    expect(sim.summary?.ringCleanupGained['vleo']).toBeCloseTo(midFlightCleanup, 2);
   });
 });

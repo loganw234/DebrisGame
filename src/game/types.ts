@@ -258,6 +258,8 @@ export interface PersistentOrbitDebris {
   radius: number;
   material: string;
   catalog?: CatalogEntry;
+  originMissionNumber?: number;
+  originHeadline?: string;
 }
 
 export type CatalogRecoveryMethod = 'museum' | 'returned' | 'deorbited' | 'exited';
@@ -433,6 +435,8 @@ export interface MissionSummary {
   paintFleckEmbedded?: boolean;
   wornCorkReturned?: boolean;
   ownWreckReturned?: boolean;
+  ownWreckOriginMissionNumber?: number;
+  ownWreckOriginHeadline?: string;
   catchMap?: CatchMapSummary;
   moonDiscoveredNow: boolean;
   ringCleanupGained: Record<string, number>;
@@ -460,9 +464,13 @@ export interface AccessibilitySettings {
   autoGrabEnabled: boolean; // Auto-fire Harpoon / Magnet on eligible targets smaller than the ship
   autoDeployTactical: boolean; // Auto-deploy Drag-Sail [V] or Capture Net [N] on urgent conjunctions / relics
   autoSlowOnRelic: boolean; // Gently ease to 0.5x for 3s when a ★ Museum Relic or Conjunction approaches
+  thermalAutoBrake: boolean; // Automatically bleed overspeed back to safe envelope when throttle is cut
+  defaultGuidance: boolean; // Start flights with Guidance Autopilot [G] engaged by default
+  defaultSas: boolean; // Start flights with SAS Attitude Damping [F] engaged by default
+  defaultAutoDefense: boolean; // Start flights with Auto Point-Defense [C] engaged by default
   slowMoToggleMode: boolean; // Tap [Shift] (or HUD button) to toggle 0.25x Slow-Mo instead of holding
   screenShakeIntensity: number; // 0..1 multiplier for camera shake (0 = off)
-  reducedMotion: boolean; // Reduces camera zoom-lunge, shake, pulsing animations & flash effects
+  reducedMotion: boolean; // Suppresses camera zoom-lunge, shake, pulsing animations & flash effects (keeps slow-mo reaction time)
   simpleHud: boolean; // Lower-density flight HUD showing core instruments & actions
   colorblindMode: ColorblindMode; // Accessible palette across UI & flight canvas
   uiScale: number; // 0.9 .. 1.25 global UI readability scale

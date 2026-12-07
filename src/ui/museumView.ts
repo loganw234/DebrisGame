@@ -1,3 +1,4 @@
+import { escapeHtml } from '../game/blueprintShare';
 import {
   CURATED_ARTIFACTS,
   getCuratedArtifactById,
@@ -137,9 +138,9 @@ export function renderMuseumView(
           <div class="part-desc" style="font-size:11px;">${earned ? art.story : verbHintMap[art.catalogId] ?? art.story}</div>
           ${
             earned && rec?.gazetteHeadline
-              ? `<div class="museum-quirk" style="font-size:10.5px;margin-top:2px;"><strong>Gazette Clipping:</strong> “${rec.gazetteHeadline}”</div>`
+              ? `<div class="museum-quirk" style="font-size:10.5px;margin-top:2px;"><strong>Gazette Clipping:</strong> “${escapeHtml(rec.gazetteHeadline)}”</div>`
               : earned && art.comedicNote
-                ? `<div class="museum-quirk" style="font-size:10.5px;margin-top:2px;">“${art.comedicNote}”</div>`
+                ? `<div class="museum-quirk" style="font-size:10.5px;margin-top:2px;">“${escapeHtml(art.comedicNote)}”</div>`
                 : ''
           }
         </div>
@@ -458,8 +459,8 @@ function renderFieldRecordCard(rec: RecoveredCatalogRecord): string {
           <span class="mono val-violet" style="font-size:11px;">${rec.catalogId}${rec.year ? ` · ${rec.year}` : ''}</span>
           <span class="mono muted" style="font-size:10.5px;">Mission #${rec.missionNumber}</span>
         </div>
-        <h3 class="museum-title">${rec.name}</h3>
-        <p class="part-desc">${rec.story}</p>
+        <h3 class="museum-title">${escapeHtml(rec.name)}</h3>
+        <p class="part-desc">${escapeHtml(rec.story)}</p>
         ${
           isExhibited && rec.educationalFact
             ? `<div class="museum-fact"><span class="museum-plaque-k">ORBITAL DEBRIS BRIEF</span><p>${rec.educationalFact}</p></div>`

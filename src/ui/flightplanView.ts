@@ -1,10 +1,16 @@
 import { sfx } from '../game/audio';
+import { escapeHtml } from '../game/blueprintShare';
 import { getCuratedArtifactById, getCuratedArtifactsForShell } from '../game/catalog';
 import {
   getSurfaceZoneAtAngle,
   normalizeAngle,
 } from '../game/config';
-import { formatContractRemaining, getContractExpectedShellId } from '../game/contracts';
+import {
+  CONTRACT_DEFAULT_LAUNCHES,
+  formatContractRemainingLaunches,
+  getContractExpectedShellId,
+  MUSEUM_CONTRACT_LAUNCHES,
+} from '../game/contracts';
 import { computeCraftStats, estimateFlightPlan } from '../game/craftPhysics';
 import { RING_CLEAN_TARGET } from '../game/newspaper';
 import { isFlightplanTutorialStep, TUTORIAL_PLAN_SPECS } from '../game/tutorial';
@@ -205,7 +211,6 @@ export class FlightplanView {
         : '';
 
     // Build Mission Targets & Expected Orbital Bands list (Active Museum + Agency Contracts + Relics in selected ring)
-    const now = Date.now();
     const activeContracts = this.state.contracts.filter((c) => !c.completed);
     const hasMagClamp = bp.parts.some((p) => p.defId === 'mag_clamp' || p.defId === 'mag_rack_dual');
     const exhibitedIds = new Set(
@@ -222,13 +227,16 @@ export class FlightplanView {
             const expectedShell = cfg.shells.find((s) => s.id === expectedId) ?? cfg.shells[0];
             const isTargeted = activeShell.id === expectedShell.id;
             const isMuseum = c.source === 'museum';
+            const remLaunches =
+              c.remainingLaunches ??
+              (isMuseum ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES);
             return `
               <div class="fp-target-row ${isMuseum ? 'museum' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                   <span class="badge ${isMuseum ? 'amber' : 'cyan'}">${isMuseum ? '★ MUSEUM' : '◆ CONTRACT'}</span>
-                  <span class="mono muted" style="font-size:9.5px;">${formatContractRemaining(c.expiresAtMs, now)}</span>
+                  <span class="mono muted" style="font-size:9.5px;">🚀 ${formatContractRemainingLaunches(remLaunches)}</span>
                 </div>
-                <strong style="font-size:11.5px;line-height:1.25;">${c.title}</strong>
+                <strong style="font-size:11.5px;line-height:1.25;">${escapeHtml(c.title)}</strong>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <span class="mono" style="font-size:10px;color:${isTargeted ? 'var(--green)' : 'var(--amber)'};">
                     Band: ${expectedShell.code} · ${c.progress}/${c.targetCount}
@@ -279,7 +287,10 @@ export class FlightplanView {
 
     const needClampWarn =
       activeContracts.some(
-        (c) => c.kind === 'museum_maglock' && getContractExpectedShellId(c) === activeShell.id
+        (c) =>
+          c.kind === 'museum_maglock' &&
+          c.targetCatalogId !== 'EDU-0002' &&
+          getContractExpectedShellId(c) === activeShell.id
       ) && !hasMagClamp
         ? `<div class="feed-toast warn" style="width:100%;">Tip: Mount a <strong>Mag-Lock Salvage Clamp</strong> in Blueprint Bench to bring Museum relics home intact!</div>`
         : '';
@@ -302,11 +313,11 @@ export class FlightplanView {
             return `
               <div class="fp-target-row hazard">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-                  <span class="mono val-red" style="font-size:10.5px;font-weight:700;">${pw.catalog?.catalogId ?? pw.id}</span>
+                  <span class="mono val-red" style="font-size:10.5px;font-weight:700;">${escapeHtml(pw.catalog?.catalogId ?? pw.id)}</span>
                   <span class="badge red">HAZARD · ${nearestShell.code}</span>
                 </div>
-                <strong style="font-size:11.5px;">${pw.catalog?.name ?? 'Stranded Craft'}</strong>
-                <div class="part-desc" style="font-size:10.5px;">${pw.catalog?.story ?? 'Vulnerable to fragmentation until recovered or de-orbited.'}</div>
+                <strong style="font-size:11.5px;">${escapeHtml(pw.catalog?.name ?? 'Stranded Craft')}</strong>
+                <div class="part-desc" style="font-size:10.5px;">${escapeHtml(pw.catalog?.story ?? 'Vulnerable to fragmentation until recovered or de-orbited.')}</div>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <span class="mono muted" style="font-size:10px;">Alt: ${formatAlt(alt)}</span>
                   <button
@@ -481,7 +492,7 @@ export class FlightplanView {
       <div class="panel-section ${sectionCls('launch')}" data-fp-section="launch">
         <div class="kv-grid">
           <span class="k">Craft</span>
-          <span class="v">${bp.name}</span>
+          <span class="v">${escapeHtml(bp.name)}</span>
           <span class="k">Launch Cost</span>
           <span class="v ${canAfford ? 'val-green' : 'val-red'}">$${stats.totalCost}</span>
         </div>
