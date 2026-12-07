@@ -21,6 +21,7 @@ import {
   normalizeAngle,
   PANEL_MATERIALS,
 } from './config';
+import { SKY_LOCKDOWN_INSURANCE_MUL } from './contracts';
 import {
   computeCraftStats,
   computeJointStressReport,
@@ -44,6 +45,7 @@ import {
   FlightPlan,
   FlightPlanEstimate,
   GameState,
+  HazardBehavior,
   MissionSummary,
   PanelMaterialId,
   PersistentOrbitDebris,
@@ -175,6 +177,8 @@ export interface LiveDebris {
   netted?: boolean;
   laserHeat?: number;
   autoGrabIgnoreUntilSec?: number;
+  hazardBehavior?: HazardBehavior;
+  spinDeflectCooldownUntil?: number;
   removed: boolean;
 }
 
@@ -349,6 +353,7 @@ export class FlightSimulation {
   public chuteDeployed = false;
   public currentStage = 0;
   public thermalStress = 0; // 0..100
+  public maxThermalStressReached = 0; // tracks peak thermal load for persistent in-flight hull scorch marks
   public thermalAutoBraking = false;
   public craftDestroyed = false;
   public elapsedSec = 0;
@@ -441,6 +446,7 @@ export class FlightSimulation {
   public kesslerCascadeActive = false;
   public kesslerCascadeTriggered = false;
   public kesslerShockwaves: KesslerShockwave[] = [];
+  public volatileDetonatedCount = 0;
   private kesslerCascadeWavesLeft = 0;
   private kesslerCascadeWaveTimer = 0;
   private kesslerCascadeTailSec = 0;
@@ -502,7 +508,11 @@ export class FlightSimulation {
     this.liveKesslerIndex = Math.max(0, Math.min(100, state.kesslerIndex ?? 12));
 
     const stats = computeCraftStats(this.blueprint, this.scaleCfg, state.unlockedTechIds);
-    this.launchCostPaid = stats.totalCost;
+    this.launchCostPaid = state.isSandbox
+      ? 0
+      : state.skyLockdownActive
+        ? Math.round(stats.totalCost * SKY_LOCKDOWN_INSURANCE_MUL)
+        : stats.totalCost;
     this.maxFuel = stats.fuelMass;
     this.fuel = stats.fuelMass;
     this.lastMassSyncFuel = this.fuel;
@@ -1279,7 +1289,9 @@ export class FlightSimulation {
       // visibly thinning out as the player cleans up that orbital band!
       const cleanPct = this.stateRef.ringCleanup?.[shell.id] ?? 0;
       const cleanFactor = Math.max(0.22, 1 - (cleanPct / 100) * 0.78);
-      const countScale = (isTargetShell ? 1.15 : 0.45) * cleanFactor;
+      const lockdownBoost =
+        this.stateRef.skyLockdownActive && (shell.id === 'leo' || shell.id === 'sso') ? 1.32 : 1.0;
+      const countScale = (isTargetShell ? 1.15 : 0.45) * cleanFactor * lockdownBoost;
       const smallCount = Math.round(shell.smallDebrisCount * countScale);
       const catCount = Math.round(shell.catalogObjectCount * (isTargetShell ? 1.0 : 0.45) * Math.max(0.45, cleanFactor));
 
@@ -1448,6 +1460,47 @@ export class FlightSimulation {
         const tx = Math.cos(angle) * retro;
         const ty = -Math.sin(angle) * retro;
 
+        // Assign distinct hazardous / multi-behavior derelict personalities in LEO and outer bands!
+        let hazardBehavior: HazardBehavior | undefined;
+        let omega = (Math.random() - 0.5) * 1.6;
+        let mass = entry.mass;
+        let radius = entry.radius;
+        let color = '#b191ff';
+        const clonedEntry: CatalogEntry = { ...entry };
+        if (sIdx >= 1) {
+          if (i % 6 === 0) {
+            hazardBehavior = 'volatile_tank';
+            clonedEntry.name = `Pressurized Hydrazine Tank (${entry.catalogId})`;
+            clonedEntry.category = 'Volatile Tank · Avoid Laser/Gun';
+            clonedEntry.shape = 'booster';
+            clonedEntry.bountyValue = Math.round(entry.bountyValue * 1.5);
+            clonedEntry.salvageValue = Math.round(entry.salvageValue * 1.5);
+            clonedEntry.researchValue = entry.researchValue + 8;
+            color = '#ffb045';
+          } else if (i % 6 === 2) {
+            hazardBehavior = 'high_spin';
+            clonedEntry.name = `High-Spin Comms Array (${entry.catalogId})`;
+            clonedEntry.category = 'High-Spin Hazard · Net [N] Before Clamp';
+            clonedEntry.shape = 'satellite';
+            clonedEntry.salvageValue = Math.round(entry.salvageValue * 1.65);
+            clonedEntry.researchValue = entry.researchValue + 10;
+            omega = (i % 4 === 0 ? 1 : -1) * 4.8;
+            color = '#ff85a2';
+          } else if (i % 6 === 4 && sIdx >= 2) {
+            hazardBehavior = 'multi_module';
+            clonedEntry.name = `Multi-Module Station Wreck (${entry.catalogId})`;
+            clonedEntry.category = 'Heavy Multi-Module · 1.85× Salvage';
+            clonedEntry.shape = 'wreck';
+            mass = Math.round(entry.mass * 1.55);
+            radius = Number((entry.radius * 1.25).toFixed(2));
+            clonedEntry.mass = mass;
+            clonedEntry.radius = radius;
+            clonedEntry.salvageValue = Math.round(entry.salvageValue * 1.85);
+            clonedEntry.researchValue = entry.researchValue + 14;
+            color = '#f5d073';
+          }
+        }
+
         this.debris.push({
           id: `cat_${entry.catalogId}`,
           tier: 'catalog',
@@ -1457,12 +1510,13 @@ export class FlightSimulation {
           vx: tx * vCirc,
           vy: ty * vCirc,
           angle: Math.random() * Math.PI * 2,
-          omega: (Math.random() - 0.5) * 1.6,
-          mass: entry.mass,
-          radius: entry.radius,
-          material: entry.material,
-          color: '#b191ff',
-          catalog: entry,
+          omega,
+          mass,
+          radius,
+          material: clonedEntry.material,
+          color,
+          catalog: clonedEntry,
+          hazardBehavior,
           body: null,
           ejectedCreditGiven: false,
           removed: false,
@@ -1984,6 +2038,79 @@ export class FlightSimulation {
       return null;
     }
     return found;
+  }
+
+  /**
+   * Forward-propagates both craft and locked target under central orbital gravity
+   * to locate the closest-approach intercept point over the next 28 seconds.
+   */
+  public predictClosestApproach(
+    target: LiveDebris,
+    horizonSec = 28,
+    stepSec = 0.5
+  ): {
+    dist: number;
+    timeSec: number;
+    craftX: number;
+    craftY: number;
+    targetX: number;
+    targetY: number;
+  } {
+    const cp = this.getCraftWorldPos();
+    const cv = this.getCraftWorldVel();
+    let cx = cp.x;
+    let cy = cp.y;
+    let cvx = cv.x;
+    let cvy = cv.y;
+    let tx = target.x;
+    let ty = target.y;
+    let tvx = target.vx;
+    let tvy = target.vy;
+
+    let bestDist = Math.hypot(tx - cx, ty - cy);
+    let bestTime = 0;
+    let bestCX = cx;
+    let bestCY = cy;
+    let bestTX = tx;
+    let bestTY = ty;
+
+    const minR = this.scaleCfg.planetRadius * 0.95;
+    const steps = Math.max(1, Math.round(horizonSec / stepSec));
+    for (let s = 1; s <= steps; s++) {
+      const cr = Math.max(minR, Math.hypot(cx, cy));
+      const cg = this.mu / (cr * cr);
+      cvx -= (cx / cr) * cg * stepSec;
+      cvy -= (cy / cr) * cg * stepSec;
+      cx += cvx * stepSec;
+      cy += cvy * stepSec;
+
+      const tr = Math.max(minR, Math.hypot(tx, ty));
+      const tg = this.mu / (tr * tr);
+      tvx -= (tx / tr) * tg * stepSec;
+      tvy -= (ty / tr) * tg * stepSec;
+      tx += tvx * stepSec;
+      ty += tvy * stepSec;
+
+      const d = Math.hypot(tx - cx, ty - cy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestTime = s * stepSec;
+        bestCX = cx;
+        bestCY = cy;
+        bestTX = tx;
+        bestTY = ty;
+      }
+      if (cr < this.scaleCfg.planetRadius) break;
+    }
+
+    return {
+      dist: bestDist,
+      timeSec: bestTime,
+      craftX: bestCX,
+      craftY: bestCY,
+      targetX: bestTX,
+      targetY: bestTY,
+    };
   }
 
   /**
@@ -3102,6 +3229,10 @@ export class FlightSimulation {
       this.thermalStress = Math.max(0, this.thermalStress - dt * (throttleCut ? 22 : 14));
     }
 
+    if (this.thermalStress > this.maxThermalStressReached) {
+      this.maxThermalStressReached = this.thermalStress;
+    }
+
     if (this.thermalStress < 22) {
       this.heatWarningArmed = true;
     } else if (this.heatWarningArmed && this.thermalStress >= 42 && this.thermalStress > prevThermal) {
@@ -3644,6 +3775,7 @@ export class FlightSimulation {
       this.dustCaptured += 1;
       this.dustSalvageValue += grainVal;
       this.cargoMass += 0.04;
+      sfx.playDustTick();
 
       picked.meta.dustCount += 1;
       picked.meta.dustValue += grainVal;
@@ -3967,6 +4099,9 @@ export class FlightSimulation {
         const dampC = 44;
         const tension = Math.max(0, stretch * springK + Math.max(0, sepSpeed) * dampC);
         g.tensionRatio = tension / Math.max(100, g.maxTension);
+        if (g.tensionRatio > 0.55) {
+          sfx.playCableCreak(g.tensionRatio);
+        }
 
         // Snap the steel tether if strain exceeds rated limit or range is violently overrun!
         if (g.tensionRatio > 1.0 || actualDist > g.maxRange + 10) {
@@ -4073,6 +4208,7 @@ export class FlightSimulation {
       let bestDist = maxRange + 1;
       for (const d of this.debris) {
         if (d.removed) continue;
+        if (d.hazardBehavior === 'volatile_tank') continue; // Auto-PD never shoots pressurized tanks!
         if (this.tractorTarget && d.id === this.tractorTarget.id) continue;
         if (this.grappleState?.target && d.id === this.grappleState.target.id) continue;
         const rx = d.x - craftPos.x;
@@ -4138,6 +4274,16 @@ export class FlightSimulation {
         this.liveBountyEarned += Math.round((hitTarget.tier === 'small' ? 32 : 14) * mult);
         this.addRingCleanup(hitTarget.shellId, hitTarget.tier === 'small' ? 1.1 : 0.45);
         this.spawnSparkBurst(hitTarget.x, hitTarget.y, '#d8b4fe', 9);
+      }
+      return;
+    }
+
+    // Volatile Pressurized Hydrazine Tank: laser heating causes violent detonation!
+    if (hitTarget.hazardBehavior === 'volatile_tank') {
+      hitTarget.laserHeat = (hitTarget.laserHeat ?? 0) + dt;
+      this.spawnSparkBurst(hitTarget.x, hitTarget.y, '#ff9f43', 3);
+      if (hitTarget.laserHeat >= 0.14) {
+        this.detonateVolatileTank(hitTarget, 'laser ablation ignition');
       }
       return;
     }
@@ -4517,6 +4663,31 @@ export class FlightSimulation {
         const relSpeed = Math.hypot(relVx, relVy);
         if (relSpeed > 30) continue; // too fast to safely clamp!
 
+        // High-Spin Comms Array hazard: fast rotation deflects Mag-Lock clamps until stabilized with Capture Net [N]!
+        if (d.hazardBehavior === 'high_spin' && !d.netted && Math.abs(d.omega) > 1.8) {
+          if (this.elapsedSec >= (d.spinDeflectCooldownUntil ?? 0)) {
+            d.spinDeflectCooldownUntil = this.elapsedSec + 1.1;
+            const outDist = Math.max(0.5, dist);
+            const ox = (d.x - slot.wx) / outDist;
+            const oy = (d.y - slot.wy) / outDist;
+            if (d.body) {
+              d.body.applyLinearImpulse(planck.Vec2(ox * d.mass * 7.5, oy * d.mass * 7.5), d.body.getWorldCenter(), true);
+            } else {
+              d.vx += ox * 7.5;
+              d.vy += oy * 7.5;
+            }
+            this.craftBody.applyLinearImpulse(planck.Vec2(-ox * 140, -oy * 140), wLocalSlot, true);
+            sfx.playSpinDeflect();
+            this.spawnSparkBurst((d.x + slot.wx) * 0.5, (d.y + slot.wy) * 0.5, '#ff85a2', 10);
+            this.pushAudioCue('⟳', 'HIGH-SPIN DEFLECTED MAG-CLAMP — USE NET [N]', 'warn');
+            this.pushToast(
+              `⚠ HIGH-SPIN ARRAY (${Math.abs(d.omega).toFixed(1)} rad/s) deflected Mag-Lock! Stabilize with Capture Net [N] first!`,
+              'warn'
+            );
+          }
+          continue;
+        }
+
         // CLUNK — AFFIX OBJECT DIRECTLY TO MAG-LOCK CLAMP!
         d.removed = true;
         if (this.tractorTarget && this.tractorTarget.id === d.id) {
@@ -4714,6 +4885,11 @@ export class FlightSimulation {
       } else {
         d.vx += impulseX / d.mass;
         d.vy += impulseY / d.mass;
+      }
+
+      if (d.hazardBehavior === 'volatile_tank') {
+        this.detonateVolatileTank(d, 'kinetic cannon impact');
+        continue;
       }
 
       if (d.tier === 'catalog' || d.tier === 'player') {
@@ -5086,6 +5262,174 @@ export class FlightSimulation {
     const e = Math.sqrt(eSq);
     const rPerigee = a * (1 - e);
     return rPerigee - this.scaleCfg.planetRadius;
+  }
+
+  /**
+   * Violently ruptures a Pressurized Hydrazine Tank into glowing shrapnel, an expanding
+   * shockwave, and a Kessler Index spike (triggered by Laser, Kinetic Cannon, or hard impact).
+   */
+  public detonateVolatileTank(d: LiveDebris, cause: string): void {
+    if (d.removed) return;
+    d.removed = true;
+    if (d.body) {
+      this.world.destroyBody(d.body);
+      d.body = null;
+    }
+    if (this.tractorTarget && this.tractorTarget.id === d.id) {
+      this.tractorTarget = null;
+    }
+    if (this.grappleState?.target && this.grappleState.target.id === d.id) {
+      this.grappleState.target = null;
+      this.grappleState.phase = 'retracting';
+    }
+    this.volatileDetonatedCount += 1;
+    this.kesslerEvents += 1;
+    this.liveKesslerIndex = Math.min(100, this.liveKesslerIndex + 6);
+    sfx.playVolatileDetonation();
+    this.spawnSparkBurst(d.x, d.y, '#ffb045', 22);
+    this.kesslerShockwaves.push({
+      x: d.x,
+      y: d.y,
+      r: 2.5,
+      maxR: 48,
+      alpha: 0.95,
+      color: '#ff8a3d',
+    });
+
+    const shards = 7;
+    for (let k = 0; k < shards; k++) {
+      const ang = (k / shards) * Math.PI * 2 + Math.random() * 0.45;
+      const spd = 18 + Math.random() * 18;
+      this.debris.push({
+        id: `vol_shard_${this.elapsedSec.toFixed(2)}_${k}_${Math.random().toString(36).slice(2, 5)}`,
+        tier: 'small',
+        shellId: d.shellId,
+        x: d.x + Math.cos(ang) * 1.4,
+        y: d.y + Math.sin(ang) * 1.4,
+        vx: d.vx + Math.cos(ang) * spd,
+        vy: d.vy + Math.sin(ang) * spd,
+        angle: Math.random() * Math.PI * 2,
+        omega: (Math.random() - 0.5) * 10,
+        mass: 2.2,
+        radius: 0.34,
+        material: 'tank shrapnel',
+        color: '#ff6f4c',
+        body: null,
+        ejectedCreditGiven: false,
+        removed: false,
+      });
+    }
+
+    this.pushAudioCue('💥', 'VOLATILE TANK DETONATED!', 'bad');
+    this.pushToast(
+      `💥 PRESSURIZED TANK DETONATED (${cause}) into ${shards} shrapnel shards! Use Drag-Sail [V] or gentle Tractor instead of weapons.`,
+      'bad'
+    );
+    const cp = this.getCraftWorldPos();
+    if (Math.hypot(d.x - cp.x, d.y - cp.y) < 120) {
+      this.triggerImpactSlowMo(
+        d.x - cp.x,
+        d.y - cp.y,
+        'VOLATILE TANK RUPTURE · SHRAPNEL CLOUD',
+        'shear'
+      );
+    }
+    if (this.liveKesslerIndex >= 100 && !this.kesslerCascadeTriggered) {
+      this.triggerKesslerCascadeEvent();
+    }
+  }
+
+  /**
+   * Sandbox helper: spawns a live hazardous derelict ~34 m ahead of the player on matched
+   * orbital velocity and locks onto it immediately for live tool & contraption testing.
+   */
+  public spawnSandboxHazard(kind: HazardBehavior): LiveDebris {
+    const cp = this.getCraftWorldPos();
+    const cv = this.getCraftWorldVel();
+    const spd = Math.hypot(cv.x, cv.y);
+    const a = this.craftBody.getAngle();
+    const alt = Math.hypot(cp.x, cp.y) - this.scaleCfg.planetRadius;
+    const inSpace = this.launched && alt >= this.scaleCfg.atmosphereHeight * 0.9;
+
+    let spawnX: number;
+    let spawnY: number;
+    let spawnVx: number;
+    let spawnVy: number;
+    let locationNote: string;
+    if (inSpace) {
+      const dirX = spd > 8 ? cv.x / spd : -Math.sin(a);
+      const dirY = spd > 8 ? cv.y / spd : Math.cos(a);
+      spawnX = cp.x + dirX * 34;
+      spawnY = cp.y + dirY * 34;
+      spawnVx = cv.x;
+      spawnVy = cv.y;
+      locationNote = 'locked 34 m ahead';
+    } else {
+      // If clicked while still on the pad/in atmosphere, place cleanly in the target orbital shell!
+      const shell =
+        this.scaleCfg.shells.find((s) => s.id === this.flightPlan.targetShellId) ??
+        this.scaleCfg.shells[1] ??
+        this.scaleCfg.shells[0];
+      const rOrb = this.scaleCfg.planetRadius + shell.targetAlt;
+      const vCirc = getCircularSpeed(this.scaleCfg, shell.targetAlt);
+      const theta = 0.25;
+      spawnX = rOrb * Math.sin(theta);
+      spawnY = rOrb * Math.cos(theta);
+      spawnVx = Math.cos(theta) * vCirc;
+      spawnVy = -Math.sin(theta) * vCirc;
+      locationNote = `placed in ${shell.code} orbit & target-locked`;
+    }
+
+    const id = `sbx_${kind}_${Date.now().toString(36)}`;
+    const isVolatile = kind === 'volatile_tank';
+    const isSpin = kind === 'high_spin';
+    const catalog: CatalogEntry = {
+      catalogId: isVolatile ? 'HAZ-TANK' : isSpin ? 'HAZ-SPIN' : 'HAZ-WRECK',
+      name: isVolatile
+        ? 'Pressurized Hydrazine Tank'
+        : isSpin
+          ? 'High-Spin Comms Array'
+          : 'Multi-Module Station Wreck',
+      category: isVolatile
+        ? 'Volatile Tank · Avoid Laser/Gun'
+        : isSpin
+          ? 'High-Spin Hazard · Net [N] Before Clamp'
+          : 'Heavy Multi-Module · 1.85× Salvage',
+      year: 2026,
+      story: 'Spawned in Sandbox / Chaos test corridor.',
+      origin: 'procedural',
+      mass: isVolatile ? 85 : isSpin ? 72 : 175,
+      radius: isVolatile ? 1.35 : isSpin ? 1.45 : 1.9,
+      material: isVolatile ? 'aluminum' : isSpin ? 'gold-foil' : 'steel',
+      shape: isVolatile ? 'booster' : isSpin ? 'satellite' : 'wreck',
+      bountyValue: isVolatile ? 480 : isSpin ? 420 : 620,
+      salvageValue: isVolatile ? 580 : isSpin ? 640 : 980,
+      researchValue: isVolatile ? 22 : isSpin ? 26 : 36,
+    };
+    const spawned: LiveDebris = {
+      id,
+      tier: 'catalog',
+      shellId: this.flightPlan.targetShellId,
+      x: spawnX,
+      y: spawnY,
+      vx: spawnVx,
+      vy: spawnVy,
+      angle: 0,
+      omega: isSpin ? 5.2 : 0.7,
+      mass: catalog.mass,
+      radius: catalog.radius,
+      material: catalog.material,
+      color: isVolatile ? '#ffb045' : isSpin ? '#ff85a2' : '#f5d073',
+      catalog,
+      hazardBehavior: kind,
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    this.debris.unshift(spawned);
+    this.lockedTargetId = spawned.id;
+    this.pushToast(`SANDBOX SPAWN: ${catalog.name} ${locationNote}!`, 'info');
+    return spawned;
   }
 
   /**

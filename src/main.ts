@@ -16,10 +16,13 @@ import {
 import { createInitialLaunchSites, SCALE_PRESETS } from './game/config';
 import {
   advanceContractLaunches,
+  buildLockdownEmergencyContract,
+  buildMuseumOffer,
   CONTRACT_DEFAULT_LAUNCHES,
   ensureContractOffers,
   MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
+  SKY_LOCKDOWN_INSURANCE_MUL,
 } from './game/contracts';
 import { computeCraftStats } from './game/craftPhysics';
 import {
@@ -28,7 +31,7 @@ import {
   createIncidentNewspaper,
   evaluateMissionNewspaper,
 } from './game/newspaper';
-import { createStarterScoopBlueprint, getUnlockedPassives } from './game/parts';
+import { createStarterScoopBlueprint, getUnlockedPassives, TECH_TREE } from './game/parts';
 import { preloadAllSprites, UI_ICONS } from './game/svgAssets';
 import {
   createEmptyTutorialBlueprint,
@@ -36,25 +39,18 @@ import {
   isTutorialActive,
 } from './game/tutorial';
 import { ActiveContract, CraftBlueprint, GameState, MissionSummary, NewspaperIssue } from './game/types';
-import { BuilderView } from './ui/builderView';
-import { ContractsView } from './ui/contractsView';
-import { FlightplanView } from './ui/flightplanView';
-import { FlightView } from './ui/flightView';
 import { MenuView } from './ui/menuView';
-import { renderScaleSettingsView } from './ui/metaViews';
-import { createNextMuseumContract, renderMuseumView } from './ui/museumView';
 import {
   showGazetteArchiveModal,
   showIncidentIntroModal,
   showNewspaperModal,
   showVictoryFinaleModal,
 } from './ui/newspaperView';
-import { TechTreeView } from './ui/techTreeView';
-import { TrailerDirector } from './ui/trailerDirector';
 
 const IS_FRESH_CAPTURE =
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1';
 const SAVE_KEY = IS_FRESH_CAPTURE ? 'debris_game_v01_fresh_capture' : 'debris_game_v01_save';
+const SANDBOX_SAVE_KEY = 'debris_game_v01_sandbox_save';
 
 type Screen = 'menu' | 'builder' | 'flightplan' | 'flight' | 'tech' | 'contracts' | 'museum' | 'settings';
 
@@ -260,14 +256,104 @@ function loadState(): GameState {
     const now = Date.now();
     // Ensure existing saves receive a live Museum Acquisition Contract & fresh offer pool
     if (!hydrated.contracts.some((c) => c.source === 'museum')) {
-      const mContract = createNextMuseumContract(hydrated);
-      if (mContract) hydrated.contracts.push(mContract);
+      const mOffer = buildMuseumOffer(hydrated, now, new Set());
+      hydrated.contracts.push({
+        ...mOffer,
+        remainingLaunches: MUSEUM_CONTRACT_LAUNCHES,
+        acceptedAtMs: now,
+      });
     }
     pruneExpiredContracts(hydrated, now);
     ensureContractOffers(hydrated, now, false);
     return hydrated;
   } catch {
     return createFreshState();
+  }
+}
+
+function createSandboxState(preserved?: GameState): GameState {
+  const now = Date.now();
+  const base = createFreshState();
+  const scoop = createStarterScoopBlueprint();
+  const harvester: CraftBlueprint = {
+    id: 'bp_sandbox_harvester',
+    name: 'Sandbox Orbital Harvester',
+    advancedStaging: false,
+    isBootstrap: false,
+    parts: [
+      { uid: 'sh1', defId: 'pod_auto', x: 0, y: 2.35, rotation: 0, stage: 2 },
+      { uid: 'sh2', defId: 'tank_large', x: 0, y: 0.0, rotation: 0, stage: 0 },
+      { uid: 'sh3', defId: 'engine_orbital', x: 0, y: -2.3, rotation: 0, stage: 0 },
+      { uid: 'sh4', defId: 'mag_clamp', x: 0, y: 3.525, rotation: 0, stage: 1 },
+      { uid: 'sh5', defId: 'grapple_winch', x: 1.4, y: 2.35, rotation: 0, stage: 1 },
+      { uid: 'sh6', defId: 'laser_nudger', x: -1.4, y: 2.35, rotation: 0, stage: 1 },
+      { uid: 'sh7', defId: 'net_launcher', x: -1.35, y: 0.45, rotation: 0, stage: 1 },
+      { uid: 'sh8', defId: 'dragsail_launcher', x: 1.35, y: 0.45, rotation: 0, stage: 1 },
+      { uid: 'sh9', defId: 'chute_heavy', x: 1.35, y: -0.95, rotation: -Math.PI / 2, stage: 2 },
+    ],
+    trusses: [
+      { uid: 'sht1', a: { x: -0.9, y: -0.5 }, b: { x: -2.6, y: 3.7 } },
+      { uid: 'sht2', a: { x: 0.9, y: -0.5 }, b: { x: 2.6, y: 3.7 } },
+    ],
+    panels: [
+      { uid: 'shp1', a: { x: -1.4, y: 2.95 }, b: { x: -2.6, y: 3.7 }, material: 'whipple', thickness: 0.28 },
+      { uid: 'shp2', a: { x: 1.4, y: 2.95 }, b: { x: 2.6, y: 3.7 }, material: 'aerogel', thickness: 0.28 },
+    ],
+  };
+  const sites = createInitialLaunchSites().map((s) => ({ ...s, unlocked: true }));
+  const sb: GameState = {
+    ...base,
+    isSandbox: true,
+    cash: 999_999,
+    research: 9999,
+    unlockedTechIds: TECH_TREE.map((t) => t.id),
+    fieldMilestones: ['safe_landing', 'cork_worn', 'grapple_catch', 'conjunction_prevented', 'thermal_survived'],
+    launchSites: sites,
+    provenShellIds: ['vleo', 'leo', 'sso', 'meo', 'geo'],
+    currentBlueprint: JSON.parse(JSON.stringify(harvester)) as CraftBlueprint,
+    savedBlueprints: [
+      JSON.parse(JSON.stringify(harvester)) as CraftBlueprint,
+      JSON.parse(JSON.stringify(scoop)) as CraftBlueprint,
+    ],
+    tutorialStep: 'completed',
+    introSeen: true,
+    kesslerIndex: 28,
+    skyLockdownActive: false,
+    accessibility: preserved ? { ...getAccessibility(preserved) } : createDefaultAccessibility(),
+    audioVolume: preserved?.audioVolume ?? 0.75,
+    audioMuted: Boolean(preserved?.audioMuted),
+    currentFlightPlan: {
+      targetShellId: 'leo',
+      orbitLoops: 0.9,
+      stayInLowestRing: false,
+      landingZoneId: 'spaceport_home',
+      landingAngle: 0,
+      speedBandTolerance: 0.2,
+    },
+  };
+  ensureContractOffers(sb, now, true);
+  return sb;
+}
+
+function loadSandboxState(preserved?: GameState): GameState {
+  try {
+    const raw = localStorage.getItem(SANDBOX_SAVE_KEY);
+    if (!raw) return createSandboxState(preserved);
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    const fresh = createSandboxState(preserved);
+    return {
+      ...fresh,
+      ...parsed,
+      isSandbox: true,
+      cash: Math.max(999_999, parsed.cash ?? 999_999),
+      research: Math.max(9999, parsed.research ?? 9999),
+      unlockedTechIds: TECH_TREE.map((t) => t.id),
+      tutorialStep: 'completed',
+      introSeen: true,
+      accessibility: preserved ? { ...getAccessibility(preserved) } : getAccessibility(parsed),
+    };
+  } catch {
+    return createSandboxState(preserved);
   }
 }
 
@@ -279,6 +365,7 @@ class DebrisGameApp {
   private stageEl!: HTMLElement;
   private activeView: { destroy?: () => void } | null = null;
   private autoInterval = 0;
+  private mountGen = 0;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -305,6 +392,35 @@ class DebrisGameApp {
     this.save();
     this.mountScreen('builder');
     this.playOpeningIncident();
+  }
+
+  private enterSandboxMode(): void {
+    // Save current Campaign state cleanly before switching to the isolated Sandbox save!
+    if (!this.state.isSandbox) {
+      this.save();
+    }
+    this.state = loadSandboxState(this.state);
+    applyAccessibilityDocumentAttrs(getAccessibility(this.state));
+    sfx.setAudioSettings(this.state.audioVolume ?? 0.75, Boolean(this.state.audioMuted));
+    this.save();
+    this.mountScreen('builder');
+  }
+
+  private exitSandboxMode(): void {
+    if (this.state.isSandbox) {
+      this.save();
+    }
+    const preservedAcc = { ...getAccessibility(this.state) };
+    const preservedVol = this.state.audioVolume ?? 0.75;
+    const preservedMuted = Boolean(this.state.audioMuted);
+    this.state = loadState();
+    this.state.isSandbox = false;
+    this.state.accessibility = preservedAcc;
+    this.state.audioVolume = preservedVol;
+    this.state.audioMuted = preservedMuted;
+    applyAccessibilityDocumentAttrs(preservedAcc);
+    sfx.setAudioSettings(preservedVol, preservedMuted);
+    this.mountScreen('menu');
   }
 
   private openMenuSettingsModal(): void {
@@ -341,32 +457,35 @@ class DebrisGameApp {
       if (e.target === backdrop) close();
     });
 
-    const renderBody = () => {
-      const prevScroll = body.scrollTop;
-      renderScaleSettingsView(
-        body,
-        this.state,
-        () => {
-          applyAccessibilityDocumentAttrs(getAccessibility(this.state));
-          this.save();
-          renderBody();
-        },
-        () => {
-          close();
-          this.resetCampaignPreservingSettings();
-        },
-        () => {
-          close();
-          this.playOpeningIncident();
-        },
-        () => {
-          close();
-          this.replayGuidedTutorial();
-        }
-      );
-      body.scrollTop = prevScroll;
-    };
-    renderBody();
+    void import('./ui/metaViews').then(({ renderScaleSettingsView }) => {
+      if (!backdrop.isConnected) return;
+      const renderBody = () => {
+        const prevScroll = body.scrollTop;
+        renderScaleSettingsView(
+          body,
+          this.state,
+          () => {
+            applyAccessibilityDocumentAttrs(getAccessibility(this.state));
+            this.save();
+            renderBody();
+          },
+          () => {
+            close();
+            this.resetCampaignPreservingSettings();
+          },
+          () => {
+            close();
+            this.playOpeningIncident();
+          },
+          () => {
+            close();
+            this.replayGuidedTutorial();
+          }
+        );
+        body.scrollTop = prevScroll;
+      };
+      renderBody();
+    });
   }
 
   private playOpeningIncident(): void {
@@ -525,8 +644,13 @@ class DebrisGameApp {
   }
 
   private save(): void {
+    const key = this.state.isSandbox ? SANDBOX_SAVE_KEY : SAVE_KEY;
+    if (this.state.isSandbox) {
+      this.state.cash = Math.max(999_999, this.state.cash);
+      this.state.research = Math.max(9999, this.state.research);
+    }
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(this.state));
+      localStorage.setItem(key, JSON.stringify(this.state));
     } catch {
       // Fallback: strip older snapshots if localStorage quota is tight
       if (this.state.newspapers) {
@@ -534,7 +658,7 @@ class DebrisGameApp {
           delete this.state.newspapers[i].snapshotDataUrl;
         }
         try {
-          localStorage.setItem(SAVE_KEY, JSON.stringify(this.state));
+          localStorage.setItem(key, JSON.stringify(this.state));
         } catch {
           // ignore
         }
@@ -601,6 +725,15 @@ class DebrisGameApp {
           </nav>
 
           <div class="telemetry-strip">
+            <button class="lockdown-topbar-pill mono" id="top-lockdown-pill" style="display:none;" title="Sky Lockdown active: +35% launch insurance until Emergency Corridor Clearance completes">☢ SKY LOCKDOWN (+35%)</button>
+            <div class="sandbox-topbar-bar mono" id="top-sandbox-bar" style="display:none;">
+              <span class="badge violet">SANDBOX</span>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <span class="muted">Kessler</span>
+                <input type="range" id="top-sandbox-kessler" min="0" max="100" step="1" value="28" />
+              </label>
+              <button class="btn" id="top-sandbox-exit" style="padding:2px 7px;font-size:10px;">Exit Sandbox</button>
+            </div>
             <div class="stat-pill"><span class="val-green">${UI_ICONS.funds}</span><span class="stat-label">Funds</span><span class="stat-val val-green" id="top-cash">$0</span></div>
             <div class="stat-pill"><span class="val-violet">${UI_ICONS.research}</span><span class="stat-label">RP</span><span class="stat-val val-violet" id="top-rp">0 RP</span></div>
             <div class="stat-pill"><span class="val-cyan">${UI_ICONS.cleared}</span><span class="stat-label">Cleared</span><span class="stat-val val-cyan" id="top-cleared">0</span></div>
@@ -615,6 +748,19 @@ class DebrisGameApp {
     this.stageEl = this.root.querySelector('#stage') as HTMLElement;
     this.root.querySelector('#brand-home')?.addEventListener('click', () => {
       this.mountScreen('menu');
+    });
+    this.root.querySelector('#top-lockdown-pill')?.addEventListener('click', () => {
+      this.mountScreen('contracts');
+    });
+    this.root.querySelector('#top-sandbox-exit')?.addEventListener('click', () => {
+      this.exitSandboxMode();
+    });
+    const sbxSlider = this.root.querySelector('#top-sandbox-kessler') as HTMLInputElement | null;
+    sbxSlider?.addEventListener('input', () => {
+      const val = Math.max(0, Math.min(100, Number(sbxSlider.value) || 0));
+      this.state.kesslerIndex = val;
+      this.save();
+      this.updateTopbarTelemetry();
     });
     this.root.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -635,12 +781,29 @@ class DebrisGameApp {
   }
 
   private updateTopbarTelemetry(): void {
-    (this.root.querySelector('#top-cash') as HTMLElement).textContent = `$${Math.round(this.state.cash).toLocaleString()}`;
-    (this.root.querySelector('#top-rp') as HTMLElement).textContent = `${Math.round(this.state.research)} RP`;
+    (this.root.querySelector('#top-cash') as HTMLElement).textContent = this.state.isSandbox
+      ? '∞ SANDBOX'
+      : `$${Math.round(this.state.cash).toLocaleString()}`;
+    (this.root.querySelector('#top-rp') as HTMLElement).textContent = this.state.isSandbox
+      ? '∞ RP'
+      : `${Math.round(this.state.research)} RP`;
     (this.root.querySelector('#top-cleared') as HTMLElement).textContent = `${this.state.totalDebrisCleared}`;
     const kEl = this.root.querySelector('#top-kessler') as HTMLElement;
     kEl.textContent = `${Math.round(this.state.kesslerIndex)}%`;
     kEl.className = `stat-val ${this.state.kesslerIndex > 55 ? 'val-red' : this.state.kesslerIndex > 25 ? 'val-amber' : 'val-green'}`;
+
+    const lockPill = this.root.querySelector('#top-lockdown-pill') as HTMLElement | null;
+    if (lockPill) {
+      lockPill.style.display = this.state.skyLockdownActive && !this.state.isSandbox ? 'inline-flex' : 'none';
+    }
+    const sbxBar = this.root.querySelector('#top-sandbox-bar') as HTMLElement | null;
+    if (sbxBar) {
+      sbxBar.style.display = this.state.isSandbox ? 'flex' : 'none';
+    }
+    const sbxSlider = this.root.querySelector('#top-sandbox-kessler') as HTMLInputElement | null;
+    if (sbxSlider && document.activeElement !== sbxSlider) {
+      sbxSlider.value = String(Math.round(this.state.kesslerIndex));
+    }
 
     const cBadge = this.root.querySelector('#top-contracts-count') as HTMLElement | null;
     if (cBadge) {
@@ -690,6 +853,7 @@ class DebrisGameApp {
   }
 
   private mountScreen(next: Screen): void {
+    const gen = ++this.mountGen;
     if (this.activeView?.destroy) {
       this.activeView.destroy();
     }
@@ -700,6 +864,19 @@ class DebrisGameApp {
     this.updateTopbarTelemetry();
 
     if (next === 'menu') {
+      // If returning to menu from Sandbox, show Campaign summary on card while offering instant Sandbox re-entry
+      if (this.state.isSandbox) {
+        const preservedAcc = { ...getAccessibility(this.state) };
+        const preservedVol = this.state.audioVolume ?? 0.75;
+        const preservedMuted = Boolean(this.state.audioMuted);
+        this.save();
+        this.state = loadState();
+        this.state.isSandbox = false;
+        this.state.accessibility = preservedAcc;
+        this.state.audioVolume = preservedVol;
+        this.state.audioMuted = preservedMuted;
+        this.updateTopbarTelemetry();
+      }
       this.activeView = new MenuView(this.stageEl, this.state, {
         onContinueOrStart: () => {
           this.mountScreen('builder');
@@ -710,6 +887,9 @@ class DebrisGameApp {
         onNewCampaign: () => {
           this.resetCampaignPreservingSettings();
         },
+        onOpenSandbox: () => {
+          this.enterSandboxMode();
+        },
         onOpenSettings: () => {
           this.openMenuSettingsModal();
         },
@@ -717,25 +897,30 @@ class DebrisGameApp {
           this.playOpeningIncident();
         },
         onWatchTrailer: () => {
-          if (this.activeView?.destroy) this.activeView.destroy();
-          this.activeView = null;
-          const director = new TrailerDirector(this.root, false, () => {
-            this.renderAppShell();
-            this.mountScreen('menu');
+          void import('./ui/trailerDirector').then(({ TrailerDirector }) => {
+            if (this.activeView?.destroy) this.activeView.destroy();
+            this.activeView = null;
+            const director = new TrailerDirector(this.root, false, () => {
+              this.renderAppShell();
+              this.mountScreen('menu');
+            });
+            this.activeView = director;
           });
-          this.activeView = director;
         },
       });
     } else if (next === 'builder') {
-      this.activeView = new BuilderView(this.stageEl, this.state, {
-        onChange: () => {
-          this.save();
-          this.updateTopbarTelemetry();
-        },
-        onGoFlightplan: () => this.mountScreen('flightplan'),
-        onGoFlightplanTour: () => this.openGuidedFlightplanTour(),
-        onLaunchGuided: () => this.launchGuidedTutorialMission(),
-        onSkipTutorial: () => this.skipTutorial(),
+      void import('./ui/builderView').then(({ BuilderView }) => {
+        if (gen !== this.mountGen) return;
+        this.activeView = new BuilderView(this.stageEl, this.state, {
+          onChange: () => {
+            this.save();
+            this.updateTopbarTelemetry();
+          },
+          onGoFlightplan: () => this.mountScreen('flightplan'),
+          onGoFlightplanTour: () => this.openGuidedFlightplanTour(),
+          onLaunchGuided: () => this.launchGuidedTutorialMission(),
+          onSkipTutorial: () => this.skipTutorial(),
+        });
       });
     } else if (next === 'flightplan') {
       pruneExpiredContracts(this.state);
@@ -744,75 +929,93 @@ class DebrisGameApp {
         this.save();
         this.updateTopbarTelemetry();
       }
-      this.activeView = new FlightplanView(this.stageEl, this.state, {
-        onChange: () => {
-          this.save();
-          this.updateTopbarTelemetry();
-        },
-        onLaunch: () => this.launchMission(),
-        onBackToBuilder: () => this.mountScreen('builder'),
-        onOpenContracts: () => this.mountScreen('contracts'),
-        onLaunchGuided: () => this.launchGuidedTutorialMission(),
-        onSkipTutorial: () => this.skipTutorial(),
+      void import('./ui/flightplanView').then(({ FlightplanView }) => {
+        if (gen !== this.mountGen) return;
+        this.activeView = new FlightplanView(this.stageEl, this.state, {
+          onChange: () => {
+            this.save();
+            this.updateTopbarTelemetry();
+          },
+          onLaunch: () => this.launchMission(),
+          onBackToBuilder: () => this.mountScreen('builder'),
+          onOpenContracts: () => this.mountScreen('contracts'),
+          onLaunchGuided: () => this.launchGuidedTutorialMission(),
+          onSkipTutorial: () => this.skipTutorial(),
+        });
       });
     } else if (next === 'flight') {
-      this.activeView = new FlightView(this.stageEl, this.state, {
-        onMissionComplete: (summary) => this.applyMissionSummary(summary),
-        onReturnToBuilder: () => this.mountScreen('builder'),
-        onOpenMuseum: () => this.mountScreen('museum'),
-        onReadNewspaper: () => this.openLatestNewspaper(),
-        onRelaunch: () => this.launchMission(),
-        onAssignAutomation: (summary) => this.assignProvenMissionToPad(summary),
-        onSkipTutorial: () => this.skipTutorial(),
+      void import('./ui/flightView').then(({ FlightView }) => {
+        if (gen !== this.mountGen) return;
+        this.activeView = new FlightView(this.stageEl, this.state, {
+          onMissionComplete: (summary) => this.applyMissionSummary(summary),
+          onReturnToBuilder: () => this.mountScreen('builder'),
+          onOpenMuseum: () => this.mountScreen('museum'),
+          onReadNewspaper: () => this.openLatestNewspaper(),
+          onRelaunch: () => this.launchMission(),
+          onAssignAutomation: (summary) => this.assignProvenMissionToPad(summary),
+          onSkipTutorial: () => this.skipTutorial(),
+        });
       });
     } else if (next === 'tech') {
-      this.activeView = new TechTreeView(
-        this.stageEl,
-        this.state,
-        () => {
-          this.save();
-          this.updateTopbarTelemetry();
-          this.mountScreen('tech');
-        },
-        (padName, bpName) => this.triggerFleetDoubledHeadline(padName, bpName)
-      );
+      void import('./ui/techTreeView').then(({ TechTreeView }) => {
+        if (gen !== this.mountGen) return;
+        this.activeView = new TechTreeView(
+          this.stageEl,
+          this.state,
+          () => {
+            this.save();
+            this.updateTopbarTelemetry();
+            this.mountScreen('tech');
+          },
+          (padName, bpName) => this.triggerFleetDoubledHeadline(padName, bpName)
+        );
+      });
     } else if (next === 'contracts') {
-      this.activeView = new ContractsView(this.stageEl, this.state, {
-        onUpdate: () => {
-          this.save();
-          this.updateTopbarTelemetry();
-        },
-        onPlanFlightForShell: (shellId) => {
-          this.state.currentFlightPlan.targetShellId = shellId;
-          this.state.currentFlightPlan.stayInLowestRing =
-            shellId === this.state.scaleConfig.shells[0].id;
-          this.save();
-          this.mountScreen('flightplan');
-        },
-        onOpenMuseum: () => this.mountScreen('museum'),
+      void import('./ui/contractsView').then(({ ContractsView }) => {
+        if (gen !== this.mountGen) return;
+        this.activeView = new ContractsView(this.stageEl, this.state, {
+          onUpdate: () => {
+            this.save();
+            this.updateTopbarTelemetry();
+          },
+          onPlanFlightForShell: (shellId) => {
+            this.state.currentFlightPlan.targetShellId = shellId;
+            this.state.currentFlightPlan.stayInLowestRing =
+              shellId === this.state.scaleConfig.shells[0].id;
+            this.save();
+            this.mountScreen('flightplan');
+          },
+          onOpenMuseum: () => this.mountScreen('museum'),
+        });
       });
     } else if (next === 'museum') {
       pruneExpiredContracts(this.state);
-      renderMuseumView(this.stageEl, this.state, () => {
-        this.save();
-        this.updateTopbarTelemetry();
-        this.mountScreen('museum');
+      void import('./ui/museumView').then(({ renderMuseumView }) => {
+        if (gen !== this.mountGen) return;
+        renderMuseumView(this.stageEl, this.state, () => {
+          this.save();
+          this.updateTopbarTelemetry();
+          this.mountScreen('museum');
+        });
       });
     } else if (next === 'settings') {
-      renderScaleSettingsView(
-        this.stageEl,
-        this.state,
-        () => {
-          applyAccessibilityDocumentAttrs(getAccessibility(this.state));
-          this.save();
-          this.mountScreen('settings');
-        },
-        () => {
-          this.resetCampaignPreservingSettings();
-        },
-        () => this.playOpeningIncident(),
-        () => this.replayGuidedTutorial()
-      );
+      void import('./ui/metaViews').then(({ renderScaleSettingsView }) => {
+        if (gen !== this.mountGen) return;
+        renderScaleSettingsView(
+          this.stageEl,
+          this.state,
+          () => {
+            applyAccessibilityDocumentAttrs(getAccessibility(this.state));
+            this.save();
+            this.mountScreen('settings');
+          },
+          () => {
+            this.resetCampaignPreservingSettings();
+          },
+          () => this.playOpeningIncident(),
+          () => this.replayGuidedTutorial()
+        );
+      });
     }
   }
 
@@ -834,7 +1037,12 @@ class DebrisGameApp {
       this.state.scaleConfig,
       this.state.unlockedTechIds
     );
-    if (!stats.hasPod || !stats.hasEngine || stats.totalCost > this.state.cash) {
+    const effectiveCost = this.state.isSandbox
+      ? 0
+      : this.state.skyLockdownActive
+        ? Math.round(stats.totalCost * SKY_LOCKDOWN_INSURANCE_MUL)
+        : stats.totalCost;
+    if (!stats.hasPod || !stats.hasEngine || effectiveCost > this.state.cash) {
       this.mountScreen('flightplan');
       return;
     }
@@ -899,6 +1107,7 @@ class DebrisGameApp {
     this.state.totalDebrisCleared += clearedNow;
 
     // Kessler index moves up on collisions/stranded wrecks (or 100% cascade) and down as you clean!
+    const emergencyCompleted = this.state.contracts.some((c) => c.isEmergencyLockdown && c.completed);
     this.state.kesslerIndex = s.kesslerCascadeTriggered
       ? 100
       : Math.max(
@@ -911,6 +1120,21 @@ class DebrisGameApp {
               clearedNow * 0.25
           )
         );
+
+    // Systemic Kessler 100% Sky Lockdown state (campaign only):
+    // Hitting 100% activates +35% launch insurance & posts an Emergency Corridor Clearance contract!
+    if (!this.state.isSandbox) {
+      if (this.state.skyLockdownActive && (emergencyCompleted || this.state.kesslerIndex <= 75)) {
+        this.state.skyLockdownActive = false;
+        this.state.kesslerIndex = Math.min(this.state.kesslerIndex, 72);
+        s.lockdownLiftedNow = true;
+      } else if (s.kesslerCascadeTriggered || this.state.kesslerIndex >= 100) {
+        this.state.skyLockdownActive = true;
+        if (!this.state.contracts.some((c) => c.isEmergencyLockdown && !c.completed)) {
+          this.state.contracts.unshift(buildLockdownEmergencyContract(Date.now()));
+        }
+      }
+    }
 
     // Advance launch-based contract countdowns (zero wall-clock expiry, zero penalty on rotation!)
     advanceContractLaunches(this.state);
@@ -1180,9 +1404,11 @@ const appRoot = document.getElementById('app')!;
 const bootParams = new URLSearchParams(window.location.search);
 if (bootParams.get('trailer') === '1') {
   preloadAllSprites();
-  new TrailerDirector(appRoot, bootParams.get('record') === '1', () => {
-    window.history.replaceState({}, '', window.location.pathname);
-    new DebrisGameApp(appRoot);
+  void import('./ui/trailerDirector').then(({ TrailerDirector }) => {
+    new TrailerDirector(appRoot, bootParams.get('record') === '1', () => {
+      window.history.replaceState({}, '', window.location.pathname);
+      new DebrisGameApp(appRoot);
+    });
   });
 } else {
   new DebrisGameApp(appRoot);

@@ -1,6 +1,17 @@
 import { getSurfaceZoneAtAngle, normalizeAngle, SURFACE_ZONES } from './config';
 import { AutomatedLaunchSite, SurfaceZone } from './types';
 
+// Planet sunlight direction in world coordinates (+Y north/up, +X east/right):
+// Daylight falls from upper-left (-0.64, +0.77), placing the night hemisphere on lower-right.
+export const SUN_DIR_WORLD = { x: -0.64, y: 0.77 };
+
+export function getDaylightFactorAtWorldPos(wx: number, wy: number): number {
+  const len = Math.hypot(wx, wy);
+  if (len < 1e-4) return 0.5;
+  const dot = (wx / len) * SUN_DIR_WORLD.x + (wy / len) * SUN_DIR_WORLD.y;
+  return clamp((dot + 0.25) / 0.5, 0, 1);
+}
+
 function hash2D(x: number, y: number, seed = 0): number {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(seed, 1442695041);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -315,7 +326,67 @@ export function drawPlanetWorld(ctx: CanvasRenderingContext2D, opts: PlanetWorld
     drawZoneCrustTexture(ctx, cx, cy, planetRadPx, crustDepth, z, camTheta, halfVisArc, timeSec, meterToPx);
   }
 
+  // 3B. Day / Night Terminator Shadow + Warm Twilight Band + Twinkling Night-Side City Lights!
+  // Screen-space sun vector: world (+Y up) maps to screen (-Y up), so screenSun = (-0.64, -0.77).
+  const sunSX = SUN_DIR_WORLD.x;
+  const sunSY = -SUN_DIR_WORLD.y;
+  const termGrad = ctx.createLinearGradient(
+    cx + sunSX * planetRadPx * 0.92,
+    cy + sunSY * planetRadPx * 0.92,
+    cx - sunSX * planetRadPx * 0.92,
+    cy - sunSY * planetRadPx * 0.92
+  );
+  termGrad.addColorStop(0, 'rgba(130, 212, 255, 0.08)');
+  termGrad.addColorStop(0.42, 'rgba(10, 20, 34, 0)');
+  termGrad.addColorStop(0.51, 'rgba(235, 134, 72, 0.11)'); // subtle sunset/dawn terminator band
+  termGrad.addColorStop(0.62, 'rgba(4, 9, 18, 0.44)');
+  termGrad.addColorStop(1, 'rgba(2, 5, 12, 0.66)');
+  ctx.fillStyle = termGrad;
+  ctx.fillRect(cx - planetRadPx - 2, cy - planetRadPx - 2, planetRadPx * 2 + 4, planetRadPx * 2 + 4);
+
+  // Night-side golden city-light clusters hugging the planetary crust
+  const cityCount = isMapView ? 58 : Math.min(90, Math.max(36, Math.round(planetRadPx / 18)));
+  for (let i = 0; i < cityCount; i++) {
+    const hVal = hash1D(i, 709);
+    const theta = u01(hVal, 0) * Math.PI * 2;
+    if (Math.abs(shortestAngleDiff(theta, camTheta)) > halfVisArc + 0.1) continue;
+    const zone = getSurfaceZoneAtAngle(theta);
+    if (zone.kind === 'ocean') continue;
+    // Only glow on the night / twilight side!
+    const nxW = Math.sin(theta);
+    const nyW = Math.cos(theta);
+    const sunDot = nxW * SUN_DIR_WORLD.x + nyW * SUN_DIR_WORLD.y;
+    if (sunDot > 0.08) continue;
+    const nightWeight = clamp((0.08 - sunDot) / 0.35, 0, 1);
+    const densityPass = zone.kind === 'restricted' ? 0.96 : zone.kind === 'plains' ? 0.65 : 0.32;
+    if (u01(hVal, 12) > densityPass) continue;
+
+    const radialInset = 3 + u01(hVal, 6) * Math.min(crustDepth * 0.62, 18);
+    const rPx = planetRadPx - radialInset;
+    const lx = cx + rPx * Math.sin(theta);
+    const ly = cy - rPx * Math.cos(theta);
+    if (lx < -12 || lx > w + 12 || ly < -12 || ly > h + 12) continue;
+
+    const twinkle = 0.72 + 0.28 * Math.sin(timeSec * (1.2 + u01(hVal, 18) * 1.8) + i);
+    const a = (zone.kind === 'restricted' ? 0.85 : 0.56) * nightWeight * twinkle;
+    const dotR = zone.kind === 'restricted' ? 1.85 : 1.25;
+    ctx.fillStyle = zone.kind === 'restricted' ? `rgba(255, 206, 118, ${a.toFixed(3)})` : `rgba(255, 224, 152, ${a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(lx, ly, dotR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore(); // end planet disc clip
+
+  // 3C. Sunlit Day-Side Atmospheric Rim-Glow Arc (upper-left horizon)
+  ctx.save();
+  const sunArcCenter = Math.atan2(sunSY, sunSX);
+  ctx.beginPath();
+  ctx.arc(cx, cy, planetRadPx + 1.5, sunArcCenter - 1.15, sunArcCenter + 1.15);
+  ctx.strokeStyle = 'rgba(155, 228, 255, 0.34)';
+  ctx.lineWidth = isMapView ? 3.5 : Math.max(2.5, Math.min(6, ppm * 0.45));
+  ctx.stroke();
+  ctx.restore();
 
   // 4. Biome Surface Landmarks (Mountains, City Skyline, Spaceport, Plains, Ocean Ships)
   for (const z of SURFACE_ZONES) {

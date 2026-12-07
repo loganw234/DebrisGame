@@ -7,6 +7,9 @@ class SoundFX {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private ambienceReady = false;
+  private embedStreak = 0;
+  private lastEmbedTime = 0;
+  private lastCreakTime = 0;
 
   public muted = false;
   public volume = 0.72; // 0..1 master volume
@@ -104,13 +107,17 @@ class SoundFX {
     if (!this.ctx || !this.engineGain || !this.engineFilter || !this.windGain || !this.windFilter) return;
 
     const now = this.ctx.currentTime;
-    const engTarget = Math.max(0, Math.min(1, throttle)) * 0.14;
-    this.engineGain.gain.setTargetAtTime(engTarget, now, 0.08);
-    this.engineFilter.frequency.setTargetAtTime(95 + throttle * 210, now, 0.08);
+    const thr = Math.max(0, Math.min(1, throttle));
+    const atmo = Math.max(0, Math.min(1, airDensity));
+    // Vacuum-muffle filter: deep muted hull thrum in space, roaring open exhaust in atmosphere!
+    const engGainTarget = thr * (0.068 + atmo * 0.098);
+    const engCutoff = 68 + thr * (75 + atmo * 340) + atmo * 120;
+    this.engineGain.gain.setTargetAtTime(engGainTarget, now, 0.08);
+    this.engineFilter.frequency.setTargetAtTime(engCutoff, now, 0.09);
 
-    const windIntensity = Math.max(0, Math.min(1, (airDensity * speed) / 110));
-    this.windGain.gain.setTargetAtTime(windIntensity * 0.09, now, 0.1);
-    this.windFilter.frequency.setTargetAtTime(320 + windIntensity * 720, now, 0.1);
+    const windIntensity = Math.max(0, Math.min(1, (atmo * speed) / 105));
+    this.windGain.gain.setTargetAtTime(windIntensity * 0.1, now, 0.1);
+    this.windFilter.frequency.setTargetAtTime(300 + windIntensity * 780, now, 0.1);
   }
 
   public stopFlightAmbience(): void {
@@ -140,16 +147,117 @@ class SoundFX {
     const out = this.out();
     if (!out || !this.ctx) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastEmbedTime < 0.045) return;
+    this.embedStreak = now - this.lastEmbedTime < 0.95 ? Math.min(14, this.embedStreak + 1) : 0;
+    this.lastEmbedTime = now;
+    const pitchMul = Math.pow(1.055, this.embedStreak);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(160, now);
-    osc.frequency.exponentialRampToValueAtTime(95, now + 0.06);
-    gain.gain.setValueAtTime(0.09, now);
+    osc.frequency.setValueAtTime(175 * pitchMul, now);
+    osc.frequency.exponentialRampToValueAtTime(105 * pitchMul, now + 0.06);
+    gain.gain.setValueAtTime(0.085, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
     osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.07);
+  }
+
+  public playDustTick(): void {
+    const out = this.out();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastEmbedTime < 0.075) return;
+    this.embedStreak = now - this.lastEmbedTime < 0.85 ? Math.min(14, this.embedStreak + 1) : 0;
+    this.lastEmbedTime = now;
+    const baseFreq = 250 * Math.pow(1.05, this.embedStreak);
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.28, now + 0.042);
+    gain.gain.setValueAtTime(0.036, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+    osc.connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.052);
+  }
+
+  public playCableCreak(tensionRatio: number): void {
+    const out = this.out();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const clamped = Math.max(0, Math.min(1, tensionRatio));
+    const minInterval = clamped > 0.85 ? 0.14 : 0.28;
+    if (now - this.lastCreakTime < minInterval) return;
+    this.lastCreakTime = now;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    const startF = 300 + clamped * 380;
+    osc.frequency.setValueAtTime(startF, now);
+    osc.frequency.exponentialRampToValueAtTime(startF * 1.18, now + 0.075);
+    filter.type = 'bandpass';
+    filter.frequency.value = startF * 1.5;
+    filter.Q.value = 3.2;
+    gain.gain.setValueAtTime(0.028 + clamped * 0.032, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    osc.connect(filter).connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  public playVolatileDetonation(): void {
+    const out = this.out();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Deep pressurized tank blast + crackle tail
+    const sub = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(110, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.36);
+    sg.gain.setValueAtTime(0.24, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    sub.connect(sg).connect(out);
+    sub.start(now);
+    sub.stop(now + 0.44);
+
+    const dur = 0.32;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 1.5);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1400, now);
+    lp.frequency.exponentialRampToValueAtTime(220, now + dur);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.18, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(lp).connect(ng).connect(out);
+    src.start(now);
+  }
+
+  public playSpinDeflect(): void {
+    const out = this.out();
+    if (!out || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.065);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.14);
+    gain.gain.setValueAtTime(0.07, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.16);
   }
 
   public playMagLatch(): void {

@@ -2576,3 +2576,70 @@ select {
   width: 0%;
   background: linear-gradient(90deg, var(--cyan), var(--green));
 }
+
+/* Sandbox / Chaos Controls & Sky Lockdown Crisis Indicators */
+.sandbox-topbar-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(177, 145, 255, 0.14);
+  border: 1px solid rgba(177, 145, 255, 0.45);
+  font-size: 11px;
+}
+
+.sandbox-topbar-bar input[type='range'] {
+  width: 82px;
+  accent-color: #c084fc;
+}
+
+.lockdown-topbar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(255, 77, 106, 0.2);
+  border: 1px solid rgba(255, 92, 108, 0.72);
+  color: #ffd0d7;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  letter-spacing: 0.04em;
+}
+
+.lockdown-topbar-pill:hover {
+  background: rgba(255, 77, 106, 0.32);
+}
+
+.sandbox-chaos-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(12, 16, 30, 0.88);
+  border: 1px solid rgba(177, 145, 255, 0.5);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+.sandbox-chaos-bar .btn {
+  padding: 3px 8px;
+  font-size: 10.5px;
+}
+
+.btn.violet {
+  border-color: rgba(192, 132, 252, 0.65);
+  background: rgba(177, 145, 255, 0.16);
+  color: #e9d5ff;
+}
+
+.btn.violet:hover {
+  background: rgba(177, 145, 255, 0.28);
+  border-color: #d8b4fe;
+}

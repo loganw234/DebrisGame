@@ -6,6 +6,27 @@ export const CONTRACT_DEFAULT_LAUNCHES = 5; // Contracts expire by completed lau
 export const MUSEUM_CONTRACT_LAUNCHES = 6;
 export const MAX_ACTIVE_CONTRACTS = 5;
 export const OFFER_POOL_SIZE = 6;
+export const SKY_LOCKDOWN_INSURANCE_MUL = 1.35; // +35% launch insurance surcharge during Sky Lockdown
+
+export function buildLockdownEmergencyContract(nowMs = Date.now()): ActiveContract {
+  return {
+    id: `emergency_corridor_${nowMs.toString(36)}`,
+    title: 'EMERGENCY CORRIDOR CLEARANCE (SKY LOCKDOWN)',
+    description:
+      'Punch an orbital corridor through the Kessler Lockdown: clear 12 debris fragments or derelicts in any active shell to restore commercial launch insurance and lift Sky Lockdown.',
+    kind: 'eject_debris',
+    targetCount: 12,
+    progress: 0,
+    targetShellId: 'leo',
+    rewardCash: 1650,
+    rewardResearch: 65,
+    completed: false,
+    source: 'agency',
+    isEmergencyLockdown: true,
+    remainingLaunches: 99,
+    acceptedAtMs: nowMs,
+  };
+}
 
 type ShellId = 'vleo' | 'leo' | 'sso' | 'meo' | 'geo';
 

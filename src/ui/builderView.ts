@@ -887,14 +887,18 @@ export class BuilderView {
           <div class="mono muted" style="font-size:9.5px;margin-top:2px;">Archetype: ${stress.archetypeLabel}</div>
         </div>
         <div class="kv-grid">
-          <span class="k">Build Cost</span>
-          <span class="v ${stats.totalCost > this.state.cash ? 'val-red' : 'val-green'}">$${stats.totalCost}</span>
+          <span class="k">${this.state.skyLockdownActive && !this.state.isSandbox ? 'Launch Cost (+35% Ins)' : 'Build Cost'}</span>
+          <span class="v ${!this.state.isSandbox && Math.round(stats.totalCost * (this.state.skyLockdownActive ? 1.35 : 1)) > this.state.cash ? 'val-red' : 'val-green'}">${this.state.isSandbox ? `$0 (Sandbox)` : `$${Math.round(stats.totalCost * (this.state.skyLockdownActive ? 1.35 : 1))}`}</span>
           <span class="k">Wet / Dry Mass</span>
           <span class="v">${Math.round(stats.wetMass)} / ${Math.round(stats.dryMass)} kg</span>
           <span class="k">Propellant</span>
           <span class="v val-cyan">${Math.round(stats.fuelMass)} kg</span>
           <span class="k">CoM Offset X</span>
           <span class="v ${Math.abs(stats.comX) > 0.65 ? 'val-amber' : ''}">${stats.comX.toFixed(2)} m</span>
+          <span class="k">CoT Torque Arm</span>
+          <span class="v ${stats.thrustTorqueOffset > 0.35 ? 'val-red' : stats.thrustTorqueOffset > 0.16 ? 'val-amber' : 'val-green'}">${stats.hasEngine ? `${stats.thrustTorqueOffset.toFixed(2)} m` : '—'}</span>
+          <span class="k">Aero Drag</span>
+          <span class="v ${stats.dragRating === 'Flying Barn' ? 'val-red' : stats.dragRating === 'High Drag' ? 'val-amber' : stats.dragRating === 'Sleek' ? 'val-green' : 'val-cyan'}">${stats.dragRating} (${stats.dragIndex.toFixed(2)}×)</span>
           <span class="k">Parts / Trusses / Panels</span>
           <span class="v">${bp.parts.length} / ${bp.trusses.length} / ${bp.panels.length}</span>
           <span class="k">Autopilot Rated</span>
@@ -1694,13 +1698,58 @@ export class BuilderView {
       ctx.fill();
     }
 
-    // Draw Center of Mass marker (only when at least 1 part exists)
+    // Draw Center of Mass (amber) & Center of Thrust + vector arrow (violet) when parts exist
     if (bp.parts.length > 0) {
       const stats = computeCraftStats(bp, this.state.scaleConfig);
+
+      // Center of Thrust reticle + thrust axis line
+      if (stats.hasEngine) {
+        ctx.save();
+        ctx.translate(stats.cotX, stats.cotY);
+        const ax = stats.thrustDirX;
+        const ay = stats.thrustDirY;
+        const arrowLen = 1.45;
+        // Faint extended thrust axis line so CoM alignment is immediately legible!
+        ctx.strokeStyle =
+          stats.thrustTorqueOffset > 0.35
+            ? 'rgba(255, 92, 108, 0.55)'
+            : 'rgba(192, 132, 252, 0.48)';
+        ctx.lineWidth = 0.045;
+        ctx.setLineDash([0.16, 0.12]);
+        ctx.beginPath();
+        ctx.moveTo(-ax * 0.9, -ay * 0.9);
+        ctx.lineTo(ax * 4.2, ay * 4.2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Solid CoT vector arrow
+        ctx.strokeStyle = '#c084fc';
+        ctx.fillStyle = '#c084fc';
+        ctx.lineWidth = 0.075;
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.22, 0, Math.PI * 2);
+        ctx.moveTo(0, 0);
+        ctx.lineTo(ax * arrowLen, ay * arrowLen);
+        ctx.stroke();
+
+        // Arrowhead pointing in net thrust direction
+        const headAng = Math.atan2(ay, ax);
+        ctx.translate(ax * arrowLen, ay * arrowLen);
+        ctx.rotate(headAng);
+        ctx.beginPath();
+        ctx.moveTo(0.24, 0);
+        ctx.lineTo(-0.14, 0.15);
+        ctx.lineTo(-0.14, -0.15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Center of Mass marker (amber crosshair)
       ctx.save();
       ctx.translate(stats.comX, stats.comY);
       ctx.strokeStyle = '#f5b942';
-      ctx.lineWidth = 0.06;
+      ctx.lineWidth = 0.065;
       ctx.beginPath();
       ctx.arc(0, 0, 0.26, 0, Math.PI * 2);
       ctx.moveTo(-0.38, 0);

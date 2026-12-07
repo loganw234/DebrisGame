@@ -121,13 +121,32 @@ export function evaluateMissionNewspaper(
       missionNumber: summary.missionNumber,
       dateLabel,
       headline: 'SKY LOCKDOWN: KESSLER CASCADE HITS 100%',
-      subhead: 'Satellite operators confirm low orbit is now "mostly bolts and solar confetti."',
-      body: `Chain collisions pushed the global Kessler Index to 100% during Mission #${summary.missionNumber}, unleashing multi-shell shrapnel shockwaves. Emergency Whipple Armor and Point-Defense sweeps are advised until conjunction density drops back below critical levels.`,
+      subhead: 'Launch insurance surges +35%; emergency corridor clearance contract posted.',
+      body: `Chain collisions pushed the global Kessler Index to 100% during Mission #${summary.missionNumber}, triggering a full orbital Sky Lockdown. Armor up with Whipple Shields & Point-Defense and complete the Emergency Corridor Clearance contract to reopen commercial skies.`,
       quoteSpeaker: 'ORBITAL TRAFFIC CONTROL',
       quoteText: 'Every ping on radar just turned into six pings. Please bring a thicker broom.',
       tag: 'milestone',
       snapshotDataUrl: snap,
       snapshotCaption: cap ?? 'Chain fragmentation shockwaves recorded across active orbital bands.',
+      read: false,
+    };
+  }
+
+  // 1c. Sky Lockdown Lifted!
+  if (summary.lockdownLiftedNow) {
+    return {
+      id: `news_lockdown_lifted_${Date.now()}`,
+      editionNumber: ed,
+      missionNumber: summary.missionNumber,
+      dateLabel,
+      headline: 'SKIES REOPENED: EMERGENCY CORRIDOR CLEARED',
+      subhead: 'Underwriters cancel +35% Kessler surcharge after armored sweep punches through.',
+      body: `Mission #${summary.missionNumber} cleared a safe corridor through the worst of the shrapnel belt, dropping the global Kessler Index back below lockdown threshold and restoring normal spaceport launch rates.`,
+      quoteSpeaker: 'GROUND CONTROL',
+      quoteText: 'Insurance adjusters are weeping with joy. Also please stop hitting pressurized tanks.',
+      tag: 'milestone',
+      snapshotDataUrl: snap,
+      snapshotCaption: cap ?? 'Orbital corridor stabilized following Emergency Sky Lockdown clearance.',
       read: false,
     };
   }

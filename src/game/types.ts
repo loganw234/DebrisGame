@@ -123,6 +123,13 @@ export interface CraftStats {
   totalCost: number;
   comX: number;
   comY: number;
+  cotX: number;
+  cotY: number;
+  thrustDirX: number;
+  thrustDirY: number;
+  thrustTorqueOffset: number; // perpendicular meters between CoM and net thrust axis
+  dragIndex: number; // normalized frontal atmospheric drag rating (1.0 = stock slim rocket)
+  dragRating: 'Sleek' | 'Moderate' | 'High Drag' | 'Flying Barn';
   hasPod: boolean;
   hasEngine: boolean;
   hasChute: boolean;
@@ -203,6 +210,8 @@ export interface FlightPlanEstimate {
 }
 
 export type DebrisTier = 'micro' | 'small' | 'medium' | 'catalog' | 'player';
+
+export type HazardBehavior = 'volatile_tank' | 'high_spin' | 'multi_module';
 
 export type ArtifactOrigin = 'historical' | 'comical' | 'procedural' | 'player';
 
@@ -314,6 +323,7 @@ export interface ActiveContract {
   rewardResearch: number;
   completed: boolean;
   source?: 'agency' | 'museum';
+  isEmergencyLockdown?: boolean; // special high-payout corridor clearance posted during Sky Lockdown
   remainingLaunches?: number; // expires after N completed launches (zero penalty!)
   acceptedAtMs?: number;
   expiresAtMs?: number; // legacy field retained for save migration
@@ -426,6 +436,7 @@ export interface MissionSummary {
   playerDebrisCreated: CatalogEntry | null;
   kesslerEvents: number;
   kesslerCascadeTriggered?: boolean;
+  lockdownLiftedNow?: boolean;
   eligibleForAutomation: boolean;
   blueprintName: string;
   targetShellId: string;
@@ -509,4 +520,6 @@ export interface GameState {
   currentFlightPlan: FlightPlan;
   totalDebrisCleared: number;
   kesslerIndex: number; // 0..100+
+  skyLockdownActive?: boolean; // Systemic Sky Lockdown crisis state triggered at 100% Kessler
+  isSandbox?: boolean; // Isolated Sandbox / Chaos mode (all tech unlocked, infinite cash, chaos controls)
 }

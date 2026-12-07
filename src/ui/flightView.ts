@@ -24,6 +24,7 @@ import {
   drawSparklingMovingDebris,
   drawSpeedMotionTrail,
   drawTrackedMapObjectIcon,
+  getDaylightFactorAtWorldPos,
 } from '../game/worldArt';
 import { GameState, MissionSummary } from '../game/types';
 
@@ -212,6 +213,19 @@ export class FlightView {
             </div>
 
             <div class="hud-center-stack">
+              ${
+                this.state.isSandbox
+                  ? `
+                    <div class="sandbox-chaos-bar" id="hud-sandbox-bar">
+                      <span class="badge violet">SANDBOX</span>
+                      <button class="btn danger" id="sbx-kessler-100" title="Instantly push Kessler Index to 100% and unleash multi-wave orbital shockwaves!">☢ Kessler 100%</button>
+                      <button class="btn amber" id="sbx-spawn-volatile" title="Spawn Pressurized Hydrazine Tank 34 m ahead">+ Volatile Tank</button>
+                      <button class="btn" id="sbx-spawn-spin" title="Spawn High-Spin Comms Array 34 m ahead">+ High-Spin</button>
+                      <button class="btn" id="sbx-spawn-multi" title="Spawn Multi-Module Wreck 34 m ahead">+ Multi-Module</button>
+                    </div>
+                  `
+                  : ''
+              }
               <div id="hud-tutorial-flight" style="display:${guided ? 'block' : 'none'};pointer-events:auto;"></div>
               <div class="conjunction-banner" id="hud-conjunction-banner" style="display:none;"></div>
               <div class="fleet-status-pill" id="hud-fleet-pill" style="display:none;"></div>
@@ -499,6 +513,18 @@ export class FlightView {
     this.elStageBtn.addEventListener('click', () => this.sim.triggerNextStage());
     this.root.querySelector('#btn-abort')!.addEventListener('click', () => this.sim.abortAndFinish());
     this.root.querySelector('#btn-show-full-hud')?.addEventListener('click', () => this.revealFullHud());
+    this.root.querySelector('#sbx-kessler-100')?.addEventListener('click', () => {
+      this.sim.triggerKesslerCascadeEvent();
+    });
+    this.root.querySelector('#sbx-spawn-volatile')?.addEventListener('click', () => {
+      this.sim.spawnSandboxHazard('volatile_tank');
+    });
+    this.root.querySelector('#sbx-spawn-spin')?.addEventListener('click', () => {
+      this.sim.spawnSandboxHazard('high_spin');
+    });
+    this.root.querySelector('#sbx-spawn-multi')?.addEventListener('click', () => {
+      this.sim.spawnSandboxHazard('multi_module');
+    });
   }
 
   private toggleSimpleHudInFlight(): void {
@@ -1383,6 +1409,24 @@ export class FlightView {
             ctx.strokeRect(-sizePx * 0.5, -sizePx * 0.5, sizePx, sizePx);
           }
           ctx.restore();
+          // Crisp sunlit specular metallic glint when tumbling on the day hemisphere!
+          const daylight = getDaylightFactorAtWorldPos(d.x, d.y);
+          const glint = daylight * Math.pow(Math.max(0, Math.cos(d.angle * 2 + 0.7)), 10);
+          if (glint > 0.25 && ppm > 5) {
+            const gArm = Math.min(14, sizePx * 0.52) * glint;
+            const gx = sx - sizePx * 0.16;
+            const gy = sy - sizePx * 0.16;
+            ctx.save();
+            ctx.strokeStyle = `rgba(255, 250, 232, ${(0.85 * glint).toFixed(3)})`;
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.moveTo(gx - gArm, gy);
+            ctx.lineTo(gx + gArm, gy);
+            ctx.moveTo(gx, gy - gArm);
+            ctx.lineTo(gx, gy + gArm);
+            ctx.stroke();
+            ctx.restore();
+          }
           // Catalog ID tag (highlight curated Museum-worthy historical & comical artifacts with ★!)
           ctx.font = isCurated ? 'bold 10px "Cascadia Code", monospace' : '10px "Cascadia Code", monospace';
           ctx.fillStyle =
@@ -1397,6 +1441,55 @@ export class FlightView {
           if (ppm > 10 / this.sim.passives.radarRelicRangeMul) {
             ctx.fillStyle = isCurated ? '#cde4f7' : '#7f9db8';
             ctx.fillText(isCurated ? d.catalog.name : d.catalog.category, sx + sizePx * 0.5 + 4, sy + 9);
+          }
+          // Hazardous & Multi-Behavior Derelict visual rings + tactical hints!
+          if (d.hazardBehavior === 'volatile_tank') {
+            const hzR = Math.max(12, sizePx * 0.76);
+            const pulse = 0.5 + 0.5 * Math.sin(this.animSec * 7.5);
+            ctx.save();
+            ctx.strokeStyle = `rgba(255, 160, 56, ${(0.55 + pulse * 0.4).toFixed(2)})`;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.arc(sx, sy, hzR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = 'bold 9px "Cascadia Code", monospace';
+            ctx.fillStyle = '#ffb045';
+            ctx.fillText('☣ VOLATILE · NO LASER/GUN', sx + sizePx * 0.5 + 4, sy + 20);
+            ctx.restore();
+          } else if (d.hazardBehavior === 'high_spin' && !d.netted && Math.abs(d.omega) > 1.8) {
+            const spR = Math.max(13, sizePx * 0.8);
+            const rotA = this.animSec * Math.sign(d.omega) * 5.2;
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 133, 162, 0.88)';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(sx, sy, spR, rotA, rotA + Math.PI * 0.65);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(sx, sy, spR, rotA + Math.PI, rotA + Math.PI * 1.65);
+            ctx.stroke();
+            ctx.font = 'bold 9px "Cascadia Code", monospace';
+            ctx.fillStyle = '#ff85a2';
+            ctx.fillText('⟳ HIGH-SPIN · NET [N]', sx + sizePx * 0.5 + 4, sy + 20);
+            ctx.restore();
+          } else if (d.hazardBehavior === 'multi_module') {
+            const mmR = Math.max(13, sizePx * 0.78);
+            ctx.save();
+            ctx.strokeStyle = 'rgba(245, 208, 115, 0.72)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy - mmR);
+            ctx.lineTo(sx + mmR, sy);
+            ctx.lineTo(sx, sy + mmR);
+            ctx.lineTo(sx - mmR, sy);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.font = 'bold 9px "Cascadia Code", monospace';
+            ctx.fillStyle = '#f5d073';
+            ctx.fillText('❖ MULTI-MODULE · 1.8×', sx + sizePx * 0.5 + 4, sy + 20);
+            ctx.restore();
           }
           // Weighted Kevlar Capture Net overlay (spin-arrested & tethered for clean recovery!)
           if (d.netted) {
@@ -1821,11 +1914,14 @@ export class FlightView {
         );
       }
 
-      // Rocket & Collector SVG Parts
+      // Rocket & Collector SVG Parts (with live in-flight cork abrasion pitting & thermal scorch marks!)
+      const peakScorch = Math.max(0, Math.min(1, (this.sim.maxThermalStressReached - 26) / 68));
+      const liveHeat = Math.max(0, Math.min(1, (this.sim.thermalStress - 24) / 70));
       for (const f of this.sim.fixtures) {
         if (f.meta.broken || f.meta.kind !== 'part' || !f.meta.defId) continue;
         const def = PARTS[f.meta.defId];
         if (!def) continue;
+        const wearRatio = Math.max(0, Math.min(1, 1 - f.meta.hp / Math.max(1, f.meta.maxHp)));
         ctx.save();
         ctx.translate(f.meta.cx, f.meta.cy);
         ctx.rotate(f.meta.rotation);
@@ -1833,6 +1929,38 @@ export class FlightView {
         const spr = getPartSprite(def.id);
         if (spr) {
           ctx.drawImage(spr, -def.width * 0.5, -def.height * 0.5, def.width, def.height);
+        }
+        // Visible abrasion pitting & worn gouges on cork/aerogel capture blocks or damaged hull parts
+        if (wearRatio > 0.14) {
+          ctx.fillStyle =
+            def.captureMaterial === 'cork'
+              ? `rgba(28, 16, 8, ${(0.18 + wearRatio * 0.45).toFixed(2)})`
+              : `rgba(14, 22, 34, ${(0.14 + wearRatio * 0.38).toFixed(2)})`;
+          ctx.fillRect(-def.width * 0.46, -def.height * 0.44, def.width * 0.92, def.height * (0.28 + wearRatio * 0.35));
+          // Deterministic wear gouges along the leading face
+          const notches = Math.min(6, Math.max(2, Math.round(wearRatio * 6)));
+          ctx.strokeStyle =
+            wearRatio > 0.55 ? 'rgba(255, 138, 86, 0.72)' : 'rgba(18, 12, 8, 0.65)';
+          ctx.lineWidth = 0.055;
+          for (let k = 0; k < notches; k++) {
+            const nx = ((k + 0.5) / notches - 0.5) * def.width * 0.76;
+            const ny = -def.height * 0.35 + (k % 2) * def.height * 0.18;
+            ctx.beginPath();
+            ctx.moveTo(nx - 0.12, ny - 0.08);
+            ctx.lineTo(nx + 0.11, ny + 0.1);
+            ctx.stroke();
+          }
+        }
+        // Persistent charred thermal scorch streaks on heat shields & leading nose modules
+        if (peakScorch > 0.05 && (def.heatShieldFactor || def.category === 'pod' || def.captureMaterial)) {
+          const sAlpha = (def.heatShieldFactor ? 0.55 : 0.32) * peakScorch;
+          ctx.fillStyle = `rgba(14, 10, 10, ${sAlpha.toFixed(2)})`;
+          ctx.fillRect(-def.width * 0.48, -def.height * 0.48, def.width * 0.96, def.height * 0.42);
+          if (liveHeat > 0.08) {
+            ctx.strokeStyle = `rgba(255, 148, 66, ${(liveHeat * 0.85).toFixed(2)})`;
+            ctx.lineWidth = 0.08;
+            ctx.strokeRect(-def.width * 0.47, -def.height * 0.47, def.width * 0.94, def.height * 0.94);
+          }
         }
         ctx.restore();
       }
@@ -2534,6 +2662,60 @@ export class FlightView {
       const ex = cx0 + cosA * tEdge;
       const ey = cy0 + sinA * tEdge;
       this.drawNavChevron(ctx, ex, ey, ang, accent, `${tag} ${distTxt} (${closing >= 0 ? '-' : '+'}${Math.abs(Math.round(closing))}m/s)`, ex > w * 0.65);
+    }
+
+    // KSP-style Closest-Approach intercept marker pair (shown when approaching within 28s horizon!)
+    if (this.sim.launched && dist > 14) {
+      const ca = this.sim.predictClosestApproach(locked, 28, 0.5);
+      if (ca.timeSec >= 0.5 && ca.dist < dist * 0.96) {
+        const cSX = toSX(ca.craftX);
+        const cSY = toSY(ca.craftY);
+        const tSX = toSX(ca.targetX);
+        const tSY = toSY(ca.targetY);
+        const caVisible =
+          (cSX >= -20 && cSX <= w + 20 && cSY >= -20 && cSY <= h + 20) ||
+          (tSX >= -20 && tSX <= w + 20 && tSY >= -20 && tSY <= h + 20);
+        if (caVisible) {
+          const caColor = ca.dist <= 35 ? '#3ce396' : ca.dist <= 120 ? '#f5b942' : '#38d9f5';
+          ctx.save();
+          ctx.strokeStyle = caColor;
+          ctx.lineWidth = 1.3;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(cSX, cSY);
+          ctx.lineTo(tSX, tSY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Craft-position & target-position twin intercept diamonds
+          for (const pt of [
+            { x: cSX, y: cSY, filled: false },
+            { x: tSX, y: tSY, filled: true },
+          ]) {
+            ctx.beginPath();
+            ctx.moveTo(pt.x, pt.y - 5.5);
+            ctx.lineTo(pt.x + 5.5, pt.y);
+            ctx.lineTo(pt.x, pt.y + 5.5);
+            ctx.lineTo(pt.x - 5.5, pt.y);
+            ctx.closePath();
+            if (pt.filled) {
+              ctx.fillStyle = caColor;
+              ctx.fill();
+            } else {
+              ctx.strokeStyle = caColor;
+              ctx.stroke();
+            }
+          }
+
+          const caDistTxt = ca.dist >= 1000 ? `${(ca.dist / 1000).toFixed(2)}km` : `${Math.round(ca.dist)}m`;
+          const midX = (cSX + tSX) * 0.5;
+          const midY = (cSY + tSY) * 0.5 - 8;
+          ctx.font = 'bold 9.5px "Cascadia Code", monospace';
+          ctx.fillStyle = caColor;
+          ctx.fillText(`CA ${caDistTxt} · T-${ca.timeSec.toFixed(0)}s`, midX + 7, midY);
+          ctx.restore();
+        }
+      }
     }
   }
 

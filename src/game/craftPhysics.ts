@@ -727,6 +727,14 @@ export function computeCraftStats(
   let totalCost = 0;
   let sumMX = 0;
   let sumMY = 0;
+  let sumTX = 0;
+  let sumTY = 0;
+  let netThrustDirX = 0;
+  let netThrustDirY = 0;
+  let minSpanX = 0;
+  let maxSpanX = 0;
+  let bluntPanelSpan = 0;
+  let bluntCaptureParts = 0;
 
   let hasPod = false;
   let hasEngine = false;
@@ -761,6 +769,20 @@ export function computeCraftStats(
       const isp = def.isp * ispMul * passives.orbitalDvMul;
       totalThrust += t;
       thrustWeightedIsp += t * isp;
+      const dir = rotatePoint(0, 1, placed.rotation);
+      sumTX += placed.x * t;
+      sumTY += placed.y * t;
+      netThrustDirX += dir.x * t;
+      netThrustDirY += dir.y * t;
+    }
+
+    // Track projected frontal horizontal silhouette (stacked inline parts shield behind the nose!)
+    const halfSpanX =
+      0.5 * (Math.abs(def.width * Math.cos(placed.rotation)) + Math.abs(def.height * Math.sin(placed.rotation)));
+    minSpanX = Math.min(minSpanX, placed.x - halfSpanX);
+    maxSpanX = Math.max(maxSpanX, placed.x + halfSpanX);
+    if (def.category === 'capture' || def.category === 'bay') {
+      bluntCaptureParts += halfSpanX * 2 * 0.18;
     }
   }
 
@@ -770,6 +792,8 @@ export function computeCraftStats(
     totalCost += cost;
     sumMX += ((t.a.x + t.b.x) * 0.5) * mass;
     sumMY += ((t.a.y + t.b.y) * 0.5) * mass;
+    minSpanX = Math.min(minSpanX, t.a.x, t.b.x);
+    maxSpanX = Math.max(maxSpanX, t.a.x, t.b.x);
   }
 
   for (const p of bp.panels) {
@@ -778,6 +802,14 @@ export function computeCraftStats(
     totalCost += p.material === 'cork' ? Math.round(cost * passives.corkCostMul) : cost;
     sumMX += ((p.a.x + p.b.x) * 0.5) * mass;
     sumMY += ((p.a.y + p.b.y) * 0.5) * mass;
+    minSpanX = Math.min(minSpanX, p.a.x, p.b.x);
+    maxSpanX = Math.max(maxSpanX, p.a.x, p.b.x);
+    // Flat horizontal wing spans create far more aerodynamic drag than steeply angled swept funnels
+    const dx = Math.abs(p.b.x - p.a.x);
+    const dy = Math.abs(p.b.y - p.a.y);
+    const len = Math.max(0.1, Math.hypot(dx, dy));
+    const flatness = dx / len; // 1 = flat barn door, 0 = vertical needle
+    bluntPanelSpan += dx * (0.28 + flatness * 0.35);
   }
 
   if (bp.isBootstrap) {
@@ -794,6 +826,22 @@ export function computeCraftStats(
   const comX = sumMX / wetMass;
   const comY = sumMY / wetMass;
 
+  const cotX = totalThrust > 0 ? sumTX / totalThrust : comX;
+  const cotY = totalThrust > 0 ? sumTY / totalThrust : comY;
+  const dirLen = Math.hypot(netThrustDirX, netThrustDirY);
+  const thrustDirX = dirLen > 1e-4 ? netThrustDirX / dirLen : 0;
+  const thrustDirY = dirLen > 1e-4 ? netThrustDirY / dirLen : 1;
+  const thrustTorqueOffset = hasEngine
+    ? Math.abs((comX - cotX) * thrustDirY - (comY - cotY) * thrustDirX)
+    : 0;
+
+  // Projected frontal span + blunt panel exposure normalized so slim darts are Sleek (~0.75),
+  // stock Cork-Scoop Mk1 is Moderate (~1.4), wide unbraced wings are High Drag, and giant scoops are Flying Barn!
+  const frontalEnvelope = Math.max(1.2, maxSpanX - minSpanX) + bluntPanelSpan + bluntCaptureParts;
+  const dragIndex = Number(Math.max(0.3, frontalEnvelope / 4.2).toFixed(2));
+  const dragRating: CraftStats['dragRating'] =
+    dragIndex < 1.05 ? 'Sleek' : dragIndex < 1.75 ? 'Moderate' : dragIndex < 2.55 ? 'High Drag' : 'Flying Barn';
+
   const warnings: string[] = [];
   if (!hasPod) warnings.push('Missing Command Pod / Avionics core');
   if (!hasEngine) warnings.push('Missing Main Engine');
@@ -801,6 +849,14 @@ export function computeCraftStats(
   if (hasEngine && twr < 1.15) warnings.push(`Low TWR (${twr.toFixed(2)}) — may struggle to lift off`);
   if (!hasChute) warnings.push('No Parachute — landing intact will require careful retro-burn');
   if (Math.abs(comX) > 0.65) warnings.push('Center of Mass is off-center — craft will pull sideways under thrust');
+  if (hasEngine && thrustTorqueOffset > 0.35) {
+    warnings.push(
+      `Center of Thrust offset by ${thrustTorqueOffset.toFixed(2)} m from CoM — expect strong pitch torque under burn`
+    );
+  }
+  if (dragRating === 'Flying Barn') {
+    warnings.push(`Very high atmospheric drag (${dragIndex.toFixed(2)}×) — ascent will burn extra fuel & heat quickly`);
+  }
 
   const structNodes = getBlueprintStructuralNodes(bp);
   const connected = findStructurallyConnectedUids(structNodes);
@@ -820,6 +876,13 @@ export function computeCraftStats(
     totalCost,
     comX,
     comY,
+    cotX,
+    cotY,
+    thrustDirX,
+    thrustDirY,
+    thrustTorqueOffset,
+    dragIndex,
+    dragRating,
     hasPod,
     hasEngine,
     hasChute,

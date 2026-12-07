@@ -19,6 +19,7 @@ import { CraftBlueprint, GameState } from '../game/types';
 export interface MenuViewCallbacks {
   onContinueOrStart: () => void;
   onNewCampaign: () => void;
+  onOpenSandbox?: () => void;
   onOpenSettings: () => void;
   onWatchIntro: () => void;
   onWatchTrailer?: () => void;
@@ -235,6 +236,16 @@ export class MenuView {
                 <span>${hasProgress ? 'CONTINUE CAMPAIGN' : 'START NEW CAMPAIGN'}</span>
               </button>
 
+              ${
+                this.callbacks.onOpenSandbox
+                  ? `
+                    <button class="btn violet menu-action-btn" id="menu-btn-sandbox" title="All 19 Techs unlocked, unlimited cash, live Kessler slider &amp; chaos spawner (separate from Campaign save)">
+                      <span>🧪 SANDBOX / CHAOS MODE</span>
+                    </button>
+                  `
+                  : ''
+              }
+
               <button class="btn primary menu-action-btn" id="menu-btn-settings">
                 ${UI_ICONS.settings}
                 <span>SETTINGS &amp; ACCESSIBILITY</span>
@@ -285,6 +296,9 @@ export class MenuView {
 
     this.root.querySelector('#menu-btn-play')?.addEventListener('click', () => {
       this.callbacks.onContinueOrStart();
+    });
+    this.root.querySelector('#menu-btn-sandbox')?.addEventListener('click', () => {
+      this.callbacks.onOpenSandbox?.();
     });
     this.root.querySelector('#menu-btn-settings')?.addEventListener('click', () => {
       this.callbacks.onOpenSettings();

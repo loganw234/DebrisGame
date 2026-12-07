@@ -29,10 +29,12 @@ import {
   abandonActiveContract,
   acceptContractOffer,
   advanceContractLaunches,
+  buildLockdownEmergencyContract,
   CONTRACT_DEFAULT_LAUNCHES,
   CONTRACT_DURATION_MS,
   ensureContractOffers,
   getContractExpectedShellId,
+  SKY_LOCKDOWN_INSURANCE_MUL,
   MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
 } from './contracts';
@@ -2812,5 +2814,185 @@ describe('DebrisGame core physics & catalog', () => {
       createDefaultRingCleanup()
     );
     expect(paper?.headline).toContain('KESSLER CASCADE HITS 100%');
+  });
+
+  it('computes Center of Thrust (CoT), torque offset warning, and Atmospheric Drag rating on the bench', () => {
+    const balanced = createStarterScoopBlueprint();
+    const bStats = computeCraftStats(balanced, SCALE_PRESETS.compact);
+    expect(bStats.thrustTorqueOffset).toBeLessThan(0.15);
+    expect(['Sleek', 'Moderate']).toContain(bStats.dragRating);
+
+    // Offset the engine laterally and add giant barn-door cork wings -> flags both CoT torque & Flying Barn drag!
+    const skewed = JSON.parse(JSON.stringify(balanced));
+    const eng = skewed.parts.find((p: { defId: string }) => p.defId === 'engine_starter')!;
+    eng.x = 1.6;
+    skewed.panels.push(
+      { uid: 'barn_l', a: { x: -1.2, y: 3.3 }, b: { x: -8.5, y: 3.5 }, material: 'cork', thickness: 0.45 },
+      { uid: 'barn_r', a: { x: 1.2, y: 3.3 }, b: { x: 8.5, y: 3.5 }, material: 'cork', thickness: 0.45 }
+    );
+    const sStats = computeCraftStats(skewed, SCALE_PRESETS.compact);
+    expect(sStats.thrustTorqueOffset).toBeGreaterThan(0.35);
+    expect(sStats.dragRating).toBe('Flying Barn');
+    expect(sStats.warnings.some((w) => w.includes('Center of Thrust'))).toBe(true);
+    expect(sStats.warnings.some((w) => w.includes('atmospheric drag'))).toBe(true);
+  });
+
+  it('predicts orbital Closest-Approach (CA) intercept distance and time for locked targets', () => {
+    const state = makeTestState('compact');
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 240;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.originX = 0;
+    sim.originY = rOrb;
+    sim.craftBody.setTransform(planck.Vec2(0, 0), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+
+    // Place target 120 m ahead moving 15 m/s slower -> closest approach should occur in ~8s near ~0-15 m!
+    const target = {
+      id: 'ca_target',
+      tier: 'catalog' as const,
+      shellId: 'vleo',
+      x: 120,
+      y: rOrb,
+      vx: vCirc - 15,
+      vy: 0,
+      angle: 0,
+      omega: 0,
+      mass: 60,
+      radius: 1.2,
+      material: 'aluminum',
+      color: '#c8b2ff',
+      body: null,
+      ejectedCreditGiven: false,
+      removed: false,
+    };
+    const ca = sim.predictClosestApproach(target, 28, 0.5);
+    expect(ca.timeSec).toBeGreaterThanOrEqual(4);
+    expect(ca.timeSec).toBeLessThanOrEqual(12);
+    expect(ca.dist).toBeLessThan(35);
+  });
+
+  it('enforces multi-behavior derelict hazards: laser detonates volatile tanks and high-spin arrays require Capture Net before Mag-Lock', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_laser', 'tech_net', 'tech_mag_storage');
+    const bp = createStarterScoopBlueprint();
+    bp.parts.push(
+      { uid: 'lz1', defId: 'laser_nudger', x: -1.1, y: 2.0, rotation: 0, stage: 1 },
+      { uid: 'nt1', defId: 'net_launcher', x: 1.1, y: 2.0, rotation: 0, stage: 1 },
+      { uid: 'mc1', defId: 'mag_clamp', x: 0, y: 3.9, rotation: 0, stage: 1 }
+    );
+    state.currentBlueprint = bp;
+    const sim = new FlightSimulation(state);
+    sim.launched = true;
+    sim.guidanceEnabled = false;
+    sim.autoDefenseEnabled = false;
+    const rOrb = state.scaleConfig.planetRadius + 380;
+    const vCirc = Math.sqrt(sim.mu / rOrb);
+    sim.originX = 0;
+    sim.originY = rOrb;
+    sim.craftBody.setTransform(planck.Vec2(0, 0), 0);
+    sim.craftBody.setLinearVelocity(planck.Vec2(vCirc, 0));
+
+    // 1. Spawn Volatile Hydrazine Tank via Sandbox spawner & shoot it with Laser -> detonates into 7 shards!
+    const vol = sim.spawnSandboxHazard('volatile_tank');
+    expect(sim.lockedTargetId).toBe(vol.id);
+    for (let i = 0; i < 18 && !vol.removed; i++) {
+      sim.step(1 / 60, {
+        throttleUp: false,
+        throttleDown: false,
+        rotateLeft: false,
+        rotateRight: false,
+        fireGun: true,
+        magnetActive: false,
+        aimWorldX: vol.x,
+        aimWorldY: vol.y,
+      });
+    }
+    expect(vol.removed).toBe(true);
+    expect(sim.volatileDetonatedCount).toBe(1);
+    expect(sim.debris.some((d) => d.material === 'tank shrapnel')).toBe(true);
+
+    // 2. Spawn High-Spin Comms Array right at the Mag-Lock clamp pocket -> deflects until Capture Net [N] stabilizes it!
+    const spin = sim.spawnSandboxHazard('high_spin');
+    const cp = sim.getCraftWorldPos();
+    const cv = sim.getCraftWorldVel();
+    spin.x = cp.x;
+    spin.y = cp.y + 4.9;
+    spin.vx = cv.x;
+    spin.vy = cv.y;
+    spin.omega = 5.2;
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: cp.x,
+      aimWorldY: cp.y + 10,
+    });
+    expect(sim.clampedObjects.length).toBe(0); // Deflected while spinning fast!
+
+    // Deploy Capture Net [N] to arrest spin, place back at clamp pocket -> clamps cleanly!
+    expect(sim.deployCaptureNet(spin)).toBe(true);
+    expect(spin.netted).toBe(true);
+    const cp2 = sim.getCraftWorldPos();
+    const cv2 = sim.getCraftWorldVel();
+    spin.x = cp2.x;
+    spin.y = cp2.y + 4.9;
+    spin.vx = cv2.x;
+    spin.vy = cv2.y;
+    if (spin.body) {
+      spin.body.setTransform(planck.Vec2(spin.x - sim.originX, spin.y - sim.originY), spin.angle);
+      spin.body.setLinearVelocity(planck.Vec2(cv2.x, cv2.y));
+    }
+    sim.step(1 / 60, {
+      throttleUp: false,
+      throttleDown: false,
+      rotateLeft: false,
+      rotateRight: false,
+      fireGun: false,
+      magnetActive: false,
+      aimWorldX: cp2.x,
+      aimWorldY: cp2.y + 10,
+    });
+    expect(sim.clampedObjects.length).toBe(1);
+  });
+
+  it('applies +35% launch insurance during Sky Lockdown, $0 cost in Sandbox, and prints SKIES REOPENED when lifted', () => {
+    const bp = createStarterScoopBlueprint();
+    const baseCost = computeCraftStats(bp, SCALE_PRESETS.compact).totalCost;
+
+    const lockdownState = makeTestState('compact');
+    lockdownState.currentBlueprint = bp;
+    lockdownState.skyLockdownActive = true;
+    const lockSim = new FlightSimulation(lockdownState);
+    lockSim.abortAndFinish();
+    expect(lockSim.summary?.launchCostPaid).toBe(Math.round(baseCost * SKY_LOCKDOWN_INSURANCE_MUL));
+
+    const sandboxState = makeTestState('compact');
+    sandboxState.currentBlueprint = bp;
+    sandboxState.isSandbox = true;
+    sandboxState.skyLockdownActive = true;
+    const sbxSim = new FlightSimulation(sandboxState);
+    sbxSim.abortAndFinish();
+    expect(sbxSim.summary?.launchCostPaid).toBe(0);
+
+    const emergency = buildLockdownEmergencyContract();
+    expect(emergency.isEmergencyLockdown).toBe(true);
+    expect(emergency.rewardCash).toBeGreaterThanOrEqual(1500);
+
+    const reopenedPaper = evaluateMissionNewspaper(
+      { ...lockdownState, seenStoryEvents: ['campaign_victory', 'moon_discovered', 'museum_opened'] },
+      {
+        ...lockSim.summary!,
+        lockdownLiftedNow: true,
+        kesslerCascadeTriggered: false,
+      },
+      createDefaultRingCleanup()
+    );
+    expect(reopenedPaper?.headline).toContain('SKIES REOPENED');
   });
 });
