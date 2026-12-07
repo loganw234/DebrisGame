@@ -29,13 +29,19 @@ import {
   abandonActiveContract,
   acceptContractOffer,
   advanceContractLaunches,
+  buildBandAgencyOffer,
   buildLockdownEmergencyContract,
   CONTRACT_DEFAULT_LAUNCHES,
   CONTRACT_DURATION_MS,
   ensureContractOffers,
+  evaluateContractsAfterMission,
+  getAvailableContractShells,
   getContractExpectedShellId,
+  getContractPlaystyle,
+  shellIdToFlightPlanId,
   SKY_LOCKDOWN_INSURANCE_MUL,
   MUSEUM_CONTRACT_LAUNCHES,
+  OFFER_POOL_SIZE,
   pruneExpiredContracts,
 } from './contracts';
 import {
@@ -58,7 +64,7 @@ import {
   isFlightplanTutorialStep,
   TUTORIAL_PLAN_SPECS,
 } from './tutorial';
-import { GameState } from './types';
+import { GameState, MissionSummary } from './types';
 import { getSpeedTrailStyle } from './worldArt';
 
 function makeTestState(scale: 'compact' | 'earth' = 'compact'): GameState {
@@ -1202,7 +1208,7 @@ describe('DebrisGame core physics & catalog', () => {
     const state = makeTestState('compact');
     const t0 = 1_700_000_000_000;
     ensureContractOffers(state, t0, true);
-    expect(state.contractOffers!.length).toBe(6);
+    expect(state.contractOffers!.length).toBe(OFFER_POOL_SIZE);
     expect(state.contractOffers!.some((o) => o.source === 'museum')).toBe(true);
     expect(state.contractOffers!.some((o) => o.source === 'agency')).toBe(true);
 
@@ -1213,7 +1219,7 @@ describe('DebrisGame core physics & catalog', () => {
     expect(acceptContractOffer(state, museumOffer.id, t0)).toBe(true);
     expect(state.contracts.length).toBe(1);
     expect(state.contracts[0].remainingLaunches).toBe(MUSEUM_CONTRACT_LAUNCHES);
-    expect(state.contractOffers!.length).toBe(6);
+    expect(state.contractOffers!.length).toBe(OFFER_POOL_SIZE);
 
     // Launching with this active Museum contract guarantees the requested artifact spawns in its orbital band!
     state.currentFlightPlan.targetShellId = expectedShell;
@@ -2994,5 +3000,132 @@ describe('DebrisGame core physics & catalog', () => {
       createDefaultRingCleanup()
     );
     expect(reopenedPaper?.headline).toContain('SKIES REOPENED');
+  });
+
+  it('generates band-tailored, tech-aware contracts with guaranteed Salvage + Disposal + Tactical + Any-Method variety', () => {
+    const midState = makeTestState('compact');
+    midState.missionCount = 4;
+    midState.unlockedTechIds.push('tech_whipple', 'tech_net', 'tech_mag_storage', 'tech_dragsail');
+    const shells = getAvailableContractShells(midState);
+    expect(shells).toContain('sso');
+    expect(shellIdToFlightPlanId('sso')).toBe('shrapnel');
+
+    ensureContractOffers(midState, 1_700_000_000_000, true);
+    const offers = midState.contractOffers ?? [];
+    expect(offers.length).toBe(8);
+    const agencyOffers = offers.filter((o) => o.source === 'agency');
+    const styles = new Set(agencyOffers.map((o) => getContractPlaystyle(o)));
+    expect(styles.has('salvage')).toBe(true);
+    expect(styles.has('disposal')).toBe(true);
+    expect(styles.has('tactical')).toBe(true);
+    expect(styles.has('any')).toBe(true);
+
+    // Frontier band (meo here because tech_whipple unlocks meo) offers BOTH intact salvage & de-orbit disposal!
+    const frontier = shells[shells.length - 1];
+    const frontierOffers = agencyOffers.filter((o) => getContractExpectedShellId(o) === frontier);
+    expect(frontierOffers.some((o) => getContractPlaystyle(o) === 'salvage')).toBe(true);
+    expect(frontierOffers.some((o) => getContractPlaystyle(o) === 'disposal')).toBe(true);
+
+    // Tech-aware titles adapt cleanly across bands
+    const ssoNetOffer = buildBandAgencyOffer(midState, 'sso', 'salvage', 1_700_000_000_000, 0);
+    expect(ssoNetOffer.title).toContain('High-Spin');
+    const geoDisposal = buildBandAgencyOffer(midState, 'geo', 'disposal', 1_700_000_000_000, 0);
+    expect(geoDisposal.kind).toBe('deorbit_catalog');
+    expect(geoDisposal.rewardCash).toBeGreaterThan(ssoNetOffer.rewardCash);
+  });
+
+  it('evaluates Intact Salvage, De-Orbit Disposal, Flexible, Zero-Shear, and Safe-Hazard contracts with band-tier matching', () => {
+    const state = makeTestState('compact');
+    state.unlockedTechIds.push('tech_mag_storage', 'tech_whipple');
+    const intactC = buildBandAgencyOffer(state, 'leo', 'salvage', 1000, 0); // return_intact_catalog
+    const deorbitC = buildBandAgencyOffer(state, 'leo', 'disposal', 1000, 0); // deorbit_catalog
+    const flexC = buildBandAgencyOffer(state, 'sso', 'any', 1000, 0); // flexible_clearance (SSO-X)
+    const zeroShearC = buildBandAgencyOffer(state, 'sso', 'tactical', 1000, 0); // armored_no_shear (SSO-X)
+    const safeHazC = buildBandAgencyOffer(state, 'meo', 'tactical', 1000, 0); // safe_hazard_ops (MEO)
+    state.contracts = [intactC, deorbitC, flexC, zeroShearC, safeHazC];
+
+    const sampleCat = getCatalogEntryByNumber(42);
+    const makeSummary = (overrides: Partial<MissionSummary>): MissionSummary => ({
+      missionNumber: 5,
+      outcome: 'landed',
+      landingZone: null,
+      touchdownSpeed: 4,
+      durationSec: 70,
+      dustCaptured: 0,
+      microCaptured: 0,
+      smallCaptured: 0,
+      debrisVaporized: 0,
+      debrisEjected: 0,
+      catalogReturned: [],
+      catalogMuseumReturned: [],
+      catalogDeorbited: [],
+      catalogExited: [],
+      bountyEarnings: 0,
+      salvageEarnings: 0,
+      catalogBonus: 0,
+      contractBonus: 0,
+      partReuseRefund: 0,
+      recoveryCost: 0,
+      saltwaterPenalty: 0,
+      restrictedFine: 0,
+      autoDroneCollisions: 0,
+      autoDroneDamageCost: 0,
+      damagedAutoSiteIds: [],
+      launchCostPaid: 0,
+      netCash: 0,
+      researchEarned: 0,
+      playerDebrisCreated: null,
+      kesslerEvents: 0,
+      eligibleForAutomation: false,
+      blueprintName: 'Test Rig',
+      targetShellId: 'shrapnel',
+      corkWornAway: false,
+      conjunctionsPrevented: 0,
+      volatileDetonatedCount: 0,
+      shearedSegmentCount: 0,
+      moonDiscoveredNow: false,
+      ringCleanupGained: {},
+      ...overrides,
+    });
+
+    // 1. Flying SSO-X ('shrapnel') with a de-orbit + 0 shears completes deorbitC (LEO<=SSO) & zeroShearC,
+    // advances flexC, does NOT advance intactC (was de-orbited, not returned intact), and does NOT advance MEO safeHazC!
+    evaluateContractsAfterMission(
+      state,
+      makeSummary({
+        targetShellId: 'shrapnel',
+        catalogDeorbited: [sampleCat],
+        debrisVaporized: 10,
+        shearedSegmentCount: 0,
+      })
+    );
+    expect(deorbitC.completed).toBe(true);
+    expect(zeroShearC.completed).toBe(true);
+    expect(intactC.progress).toBe(0);
+    expect(flexC.progress).toBe(11);
+    expect(safeHazC.progress).toBe(0);
+
+    // 2. Flying MEO and detonating a volatile tank gives ZERO progress on safeHazC, while intact return completes intactC!
+    evaluateContractsAfterMission(
+      state,
+      makeSummary({
+        targetShellId: 'meo',
+        catalogReturned: [sampleCat],
+        volatileDetonatedCount: 1,
+      })
+    );
+    expect(intactC.completed).toBe(true);
+    expect(safeHazC.progress).toBe(0);
+
+    // 3. Flying MEO cleanly with 0 volatile detonations completes safeHazC!
+    evaluateContractsAfterMission(
+      state,
+      makeSummary({
+        targetShellId: 'meo',
+        catalogDeorbited: [sampleCat, sampleCat],
+        volatileDetonatedCount: 0,
+      })
+    );
+    expect(safeHazC.completed).toBe(true);
   });
 });

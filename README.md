@@ -60,7 +60,7 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
   - Force tracked objects into re-entry or orbital exit for bounties & Discovery entries, or bring them home intact on a **Mag-Lock Clamp** (or winched recovery bay for compact relics) to exhibit 20+ real-world space-history artifacts and comical orbital oddities—complete with educational plaques, Curator notes, and acquisition grants.
 - **19-Node Linked Tech Tree, Field-Data Goals & Autonomous Fleet:**
   - 5-tier × 4-branch prerequisite tree (*Capture*, *Materials*, *Propulsion*, *Defense & Fleet*) with **Field-Data RP Discounts** earned by completing in-flight engineering feats, fleet-wide passive upgrades, and Tier 4 **Autonomous Fleet Avionics** to build secondary launch pads that dispatch **your actual blueprinted craft** live alongside manual flights.
-- **Launch-Based Contracts Board:** Pick from rotating Agency (`5 launches`) & Museum (`6 launches`) offers that expire only by completed launches—never by wall-clock time while away—with zero penalty for expiration or dismissal.
+- **Band-Tailored, Playstyle-Flexible Contracts Board:** Every orbital ring (`VLEO` → `GEO`) generates contracts matched to that band's hazards and your unlocked tech—and the board always pairs **Intact Salvage** (`📦`), **De-Orbit / Disposal** (`🔥`), **Tactical / Hazard** (`⚡`), and **Any-Method** (`✦`) commissions with interactive Playstyle & Band filters so you can always fly how you like. Accepted contracts count down by completed launches (`5–6 launches`) with zero penalty for expiration or dismissal.
 - **Accessibility & Flight Assists Suite:**
   - **3 Quick Presets:** `Relaxed Assisted`, `Standard`, and `Full Manual` (controls flight-start defaults for Guidance, SAS, Auto-PD, Auto-Grab, Auto-Deploy, Auto-Slow, and Thermal Auto-Brake while preserving your Reduced Motion preference).
   - **Capture & Time Assists:** **Auto-Grab Assist (`[U]`)** for Harpoon & Magnet (ignores objects larger than your ship; respects manual `[RMB]` sling release & `[J]` eject), **Auto-Sail / Auto-Net**, **Auto-Slow (`0.5×`)** on `★` Relic/Conjunction approach, **One-Handed Toggle Slow-Mo**, and **Hull & Landing Forgiveness (`50%–150%`)**.
@@ -92,7 +92,7 @@ Real `float64` orbital mechanics paired with craft-local `planck` Box2D collisio
 ```bash
 npm install
 npm run dev            # play locally at http://localhost:5178 (?fresh=1 for fresh run, ?trailer=1 for trailer)
-npm test               # run 59 Vitest physics, onboarding, security, hazard, lockdown & Kessler tests
+npm test               # run 61 Vitest physics, onboarding, security, contract, hazard & Kessler tests
 npm run build          # TypeScript check + production Vite bundle (dist/)
 npm run record-trailer # render a fresh 1080p30 MP4 + stereo audio trailer headlessly into captures/trailer/
 ```

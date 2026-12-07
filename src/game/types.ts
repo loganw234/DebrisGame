@@ -310,11 +310,30 @@ export interface TechNode {
   previewPartIds: string[];
 }
 
+export type ContractPlaystyle = 'salvage' | 'disposal' | 'tactical' | 'any';
+
+export type ContractKind =
+  | 'bulk_small'
+  | 'eject_debris'
+  | 'return_catalog'
+  | 'clean_landing'
+  | 'museum_maglock'
+  | 'sweep_dust'
+  | 'return_intact_catalog'
+  | 'deorbit_catalog'
+  | 'flexible_clearance'
+  | 'avert_conjunction'
+  | 'safe_hazard_ops'
+  | 'armored_no_shear'
+  | 'grapple_haul';
+
 export interface ActiveContract {
   id: string;
   title: string;
   description: string;
-  kind: 'bulk_small' | 'eject_debris' | 'return_catalog' | 'clean_landing' | 'museum_maglock' | 'sweep_dust';
+  kind: ContractKind;
+  playstyle?: ContractPlaystyle;
+  recommendedTech?: string; // optional helpful gear hint (never a hard requirement!)
   targetCount: number;
   progress: number;
   targetShellId?: 'vleo' | 'leo' | 'sso' | 'meo' | 'geo';
@@ -443,6 +462,8 @@ export interface MissionSummary {
   corkWornAway: boolean;
   conjunctionsPrevented: number;
   grappleCatches?: number;
+  volatileDetonatedCount?: number;
+  shearedSegmentCount?: number;
   thermalWarningSurvived?: boolean;
   paintFleckEmbedded?: boolean;
   wornCorkReturned?: boolean;

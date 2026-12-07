@@ -6034,6 +6034,8 @@ export class FlightSimulation {
       corkWornAway: this.corkWornAway,
       conjunctionsPrevented: this.conjunctionsPrevented,
       grappleCatches: this.grappleCatches,
+      volatileDetonatedCount: this.volatileDetonatedCount,
+      shearedSegmentCount: this.fixtures.filter((f) => f.meta.broken).length,
       thermalWarningSurvived: this.thermalWarningSurvived && outcome === 'landed',
       paintFleckEmbedded: this.paintFleckEmbedded && outcome === 'landed',
       wornCorkReturned,

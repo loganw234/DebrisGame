@@ -20,8 +20,10 @@ import {
   buildMuseumOffer,
   CONTRACT_DEFAULT_LAUNCHES,
   ensureContractOffers,
+  evaluateContractsAfterMission,
   MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
+  shellIdToFlightPlanId,
   SKY_LOCKDOWN_INSURANCE_MUL,
 } from './game/contracts';
 import { computeCraftStats } from './game/craftPhysics';
@@ -61,6 +63,8 @@ function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
       title: 'Cork Pad Shakeout',
       description: 'Capture 12 small/micro fragments or dust batches in VLEO and return safely.',
       kind: 'bulk_small',
+      playstyle: 'salvage',
+      recommendedTech: 'Thick Cork Scoop',
       targetCount: 12,
       progress: 0,
       targetShellId: 'vleo',
@@ -76,6 +80,8 @@ function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
       title: 'Kinetic Sweeper',
       description: 'Vaporize or eject 10 debris objects into atmospheric re-entry or orbital exit.',
       kind: 'eject_debris',
+      playstyle: 'disposal',
+      recommendedTech: 'Kinetic PD Cannon / Laser',
       targetCount: 10,
       progress: 0,
       targetShellId: 'vleo',
@@ -92,6 +98,8 @@ function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
       description:
         'Nudge your course slightly off-center in VLEO to embed the marked Paint Fleck (EDU-0002) right into your cork pad and bring it home safely — no extra tech required!',
       kind: 'museum_maglock',
+      playstyle: 'salvage',
+      recommendedTech: 'Thick Cork Pad (No Extra Tech)',
       targetCount: 1,
       progress: 0,
       targetShellId: 'vleo',
@@ -979,9 +987,10 @@ class DebrisGameApp {
             this.updateTopbarTelemetry();
           },
           onPlanFlightForShell: (shellId) => {
-            this.state.currentFlightPlan.targetShellId = shellId;
+            const fpShellId = shellIdToFlightPlanId(shellId);
+            this.state.currentFlightPlan.targetShellId = fpShellId;
             this.state.currentFlightPlan.stayInLowestRing =
-              shellId === this.state.scaleConfig.shells[0].id;
+              fpShellId === this.state.scaleConfig.shells[0].id;
             this.save();
             this.mountScreen('flightplan');
           },
@@ -1057,40 +1066,7 @@ class DebrisGameApp {
     }
 
     // Prune expired contracts (zero failure penalty) & evaluate remaining active contracts
-    pruneExpiredContracts(this.state);
-    let contractCash = 0;
-    let contractRp = 0;
-    for (const c of this.state.contracts) {
-      if (c.completed) continue;
-      if (c.kind === 'bulk_small' && s.outcome === 'landed') {
-        c.progress += s.microCaptured + s.smallCaptured + Math.floor(s.dustCaptured / 5);
-      } else if (c.kind === 'sweep_dust' && s.outcome === 'landed') {
-        c.progress += s.dustCaptured;
-      } else if (c.kind === 'eject_debris') {
-        c.progress += s.debrisVaporized + s.debrisEjected;
-      } else if (c.kind === 'clean_landing' && s.outcome === 'landed' && s.landingZone?.kind === 'spaceport') {
-        c.progress += 1;
-      } else if (c.kind === 'return_catalog') {
-        c.progress += s.catalogReturned.length + s.catalogDeorbited.length + s.catalogExited.length;
-      } else if (c.kind === 'museum_maglock' && s.outcome === 'landed') {
-        if (c.targetCatalogId === 'EDU-0002') {
-          if (s.paintFleckEmbedded || s.catalogMuseumReturned.some((cat) => cat.catalogId === 'EDU-0002')) {
-            c.progress += 1;
-          }
-        } else if (c.targetCatalogId) {
-          const hit = s.catalogMuseumReturned.some((cat) => cat.catalogId === c.targetCatalogId);
-          if (hit) c.progress += 1;
-        } else {
-          c.progress += s.catalogMuseumReturned.length;
-        }
-      }
-      if (c.progress >= c.targetCount) {
-        c.progress = c.targetCount;
-        c.completed = true;
-        contractCash += c.rewardCash;
-        contractRp += c.rewardResearch;
-      }
-    }
+    const { contractCash, contractRp, emergencyCompleted } = evaluateContractsAfterMission(this.state, s);
 
     s.contractBonus = contractCash;
     s.netCash += contractCash;
@@ -1107,7 +1083,6 @@ class DebrisGameApp {
     this.state.totalDebrisCleared += clearedNow;
 
     // Kessler index moves up on collisions/stranded wrecks (or 100% cascade) and down as you clean!
-    const emergencyCompleted = this.state.contracts.some((c) => c.isEmergencyLockdown && c.completed);
     this.state.kesslerIndex = s.kesslerCascadeTriggered
       ? 100
       : Math.max(

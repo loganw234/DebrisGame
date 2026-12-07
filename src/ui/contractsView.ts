@@ -3,15 +3,18 @@ import {
   abandonActiveContract,
   acceptContractOffer,
   CONTRACT_DEFAULT_LAUNCHES,
+  ContractShellId,
   ensureContractOffers,
   formatContractRemainingLaunches,
+  getAvailableContractShells,
   getContractExpectedShellId,
+  getContractPlaystyle,
   MAX_ACTIVE_CONTRACTS,
   MUSEUM_CONTRACT_LAUNCHES,
   pruneExpiredContracts,
 } from '../game/contracts';
 import { getDebrisSvgMarkup, UI_ICONS } from '../game/svgAssets';
-import { ActiveContract, GameState } from '../game/types';
+import { ActiveContract, ContractPlaystyle, GameState } from '../game/types';
 
 const SHELL_BADGE: Record<string, { code: string; cls: string }> = {
   vleo: { code: 'VLEO', cls: 'cyan' },
@@ -19,6 +22,29 @@ const SHELL_BADGE: Record<string, { code: string; cls: string }> = {
   sso: { code: 'SSO-X', cls: 'amber' },
   meo: { code: 'MEO', cls: 'amber' },
   geo: { code: 'GEO', cls: 'red' },
+};
+
+const PLAYSTYLE_META: Record<ContractPlaystyle, { label: string; cls: string; tip: string }> = {
+  salvage: {
+    label: '📦 INTACT SALVAGE',
+    cls: 'green',
+    tip: 'Haul dust, fragments, or intact derelicts safely home to the surface',
+  },
+  disposal: {
+    label: '🔥 DE-ORBIT / CLEAR',
+    cls: 'amber',
+    tip: 'Vaporize, Drag-Sail, Laser-ablate, or boost debris out of orbit — no return haul needed',
+  },
+  tactical: {
+    label: '⚡ TACTICAL / HAZARD',
+    cls: 'violet',
+    tip: 'Conjunction intercepts, zero-shear armored sweeps, or zero-detonation hazard ops',
+  },
+  any: {
+    label: '✦ ANY METHOD',
+    cls: 'cyan',
+    tip: 'Return intact, vaporize, or de-orbit — every cleanup style counts equally',
+  },
 };
 
 export interface ContractsViewCallbacks {
@@ -31,6 +57,8 @@ export class ContractsView {
   private root: HTMLElement;
   private state: GameState;
   private callbacks: ContractsViewCallbacks;
+  private playstyleFilter: 'all' | ContractPlaystyle = 'all';
+  private bandFilter: 'all' | ContractShellId = 'all';
 
   constructor(root: HTMLElement, state: GameState, callbacks: ContractsViewCallbacks) {
     this.root = root;
@@ -49,16 +77,27 @@ export class ContractsView {
   private render(): void {
     const active = this.state.contracts.filter((c) => !c.completed);
     const completed = this.state.contracts.filter((c) => c.completed);
-    const offers = this.state.contractOffers ?? [];
+    const allOffers = this.state.contractOffers ?? [];
+    const availableShells = getAvailableContractShells(this.state);
     const slotsFull = active.length >= MAX_ACTIVE_CONTRACTS;
+
+    const filteredOffers = allOffers.filter((o) => {
+      if (this.playstyleFilter !== 'all' && getContractPlaystyle(o) !== this.playstyleFilter) {
+        return false;
+      }
+      if (this.bandFilter !== 'all' && getContractExpectedShellId(o) !== this.bandFilter) {
+        return false;
+      }
+      return true;
+    });
 
     const activeHtml = active.length
       ? active.map((c) => this.renderActiveCard(c)).join('')
-      : `<div class="card" style="grid-column:1/-1;"><div class="part-desc">No active contracts right now. Pick any Agency cleanup job or Museum Curator acquisition commission below — contracts expire by <strong>launches flown</strong> (never while the tab is closed) with zero failure penalty!</div></div>`;
+      : `<div class="card" style="grid-column:1/-1;"><div class="part-desc">No active contracts right now. Pick any Intact Salvage, De-Orbit Disposal, Tactical, or Any-Method contract below — contracts expire by <strong>launches flown</strong> (never while away) with zero failure penalty!</div></div>`;
 
-    const offersHtml = offers.length
-      ? offers.map((o) => this.renderOfferCard(o, slotsFull)).join('')
-      : `<div class="card"><div class="part-desc">Click <strong>Refresh Offers</strong> to pull new contracts.</div></div>`;
+    const offersHtml = filteredOffers.length
+      ? filteredOffers.map((o) => this.renderOfferCard(o, slotsFull)).join('')
+      : `<div class="card" style="grid-column:1/-1;"><div class="part-desc">No offers match this filter right now. Clear filters or click <strong>Refresh Offers (Free)</strong> to roll a fresh board.</div></div>`;
 
     const completedHtml = completed.length
       ? completed
@@ -67,6 +106,7 @@ export class ContractsView {
           .slice(0, 12)
           .map((c) => {
             const shell = SHELL_BADGE[getContractExpectedShellId(c)] ?? { code: 'VLEO', cls: 'cyan' };
+            const style = PLAYSTYLE_META[getContractPlaystyle(c)];
             return `
               <div class="card unlocked">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -74,8 +114,11 @@ export class ContractsView {
                   <span class="badge green">COMPLETED</span>
                 </div>
                 <div class="part-desc">${c.description}</div>
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;" class="mono">
-                  <span class="badge ${shell.cls}">${shell.code}</span>
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;gap:6px;flex-wrap:wrap;" class="mono">
+                  <div style="display:flex;gap:5px;">
+                    <span class="badge ${shell.cls}">${shell.code}</span>
+                    <span class="badge ${style.cls}">${style.label}</span>
+                  </div>
                   <span class="val-green">Paid +$${c.rewardCash} · +${c.rewardResearch} RP</span>
                 </div>
               </div>
@@ -84,6 +127,19 @@ export class ContractsView {
           .join('')
       : `<div class="card"><div class="part-desc">Completed contracts will be archived here.</div></div>`;
 
+    const playstyleButtons: { id: 'all' | ContractPlaystyle; label: string }[] = [
+      { id: 'all', label: `All Styles (${allOffers.length})` },
+      { id: 'salvage', label: '📦 Intact Salvage' },
+      { id: 'disposal', label: '🔥 De-Orbit / Clear' },
+      { id: 'tactical', label: '⚡ Tactical & Hazards' },
+      { id: 'any', label: '✦ Any Method' },
+    ];
+
+    const bandButtons: { id: 'all' | ContractShellId; label: string }[] = [
+      { id: 'all', label: 'All Bands' },
+      ...availableShells.map((s) => ({ id: s, label: SHELL_BADGE[s]?.code ?? s.toUpperCase() })),
+    ];
+
     this.root.innerHTML = `
       <div class="page-scroll">
         <div class="contracts-hero">
@@ -91,12 +147,11 @@ export class ContractsView {
             <div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="color:var(--green);display:inline-flex;">${UI_ICONS.contracts}</span>
-                <span class="mono" style="font-size:11px;letter-spacing:0.12em;color:var(--green);text-transform:uppercase;">Orbital Agency &amp; Museum Commissions</span>
+                <span class="mono" style="font-size:11px;letter-spacing:0.12em;color:var(--green);text-transform:uppercase;">Band-Tailored &amp; Playstyle-Flexible Commissions</span>
               </div>
               <h2 style="font-size:20px;margin-top:4px;">Mission Contracts Board</h2>
-              <p class="part-desc" style="margin-top:3px;max-width:740px;">
-                Choose your own Agency cleanup contracts and Museum Curator acquisition commissions.
-                Accepted contracts expire after <strong>5–6 launches</strong> (never by wall-clock time while away!) with <strong>no penalty for failure or dismissal</strong> — expired contracts simply rotate out for fresh offers.
+              <p class="part-desc" style="margin-top:3px;max-width:780px;">
+                Every orbital band offers contracts tailored to its hazards and your current R&amp;D — and the board always pairs <strong>Intact Salvage</strong>, <strong>De-Orbit / Disposal</strong>, <strong>Tactical</strong>, and <strong>Any-Method</strong> jobs so you can fly however you like. Contracts count down by <strong>launches flown</strong> with zero penalty for dismissal.
               </p>
             </div>
             <div class="museum-stats-row">
@@ -105,8 +160,8 @@ export class ContractsView {
                 <span class="v ${slotsFull ? 'val-amber' : 'val-cyan'}">${active.length} / ${MAX_ACTIVE_CONTRACTS}</span>
               </div>
               <div class="museum-stat">
-                <span class="k">BOARD OFFERS</span>
-                <span class="v val-green">${offers.length}</span>
+                <span class="k">ACTIVE BANDS</span>
+                <span class="v val-green">${availableShells.map((s) => SHELL_BADGE[s]?.code).join(' · ')}</span>
               </div>
               <div class="museum-stat">
                 <span class="k">COMPLETED</span>
@@ -120,7 +175,7 @@ export class ContractsView {
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
             <div class="section-title" style="font-size:13px;margin:0;">Active Contracts (${active.length} / ${MAX_ACTIVE_CONTRACTS})</div>
-            <span class="mono muted" style="font-size:10.5px;">Active targets &amp; expected orbital bands appear directly on your Flightplan map!</span>
+            <span class="mono muted" style="font-size:10.5px;">Flying your target band OR any deeper orbital shell counts toward contract progress!</span>
           </div>
           <div class="card-grid">${activeHtml}</div>
         </div>
@@ -128,12 +183,32 @@ export class ContractsView {
         <!-- Section 2: Available Offers -->
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
-            <div class="section-title" style="font-size:13px;margin:0;">Available Contract Offers (Choose up to ${MAX_ACTIVE_CONTRACTS} Active)</div>
+            <div class="section-title" style="font-size:13px;margin:0;">Available Contract Offers (${filteredOffers.length} shown · Choose up to ${MAX_ACTIVE_CONTRACTS} Active)</div>
             <div class="museum-filters">
               <button class="btn primary" id="btn-refresh-offers">↻ Refresh Offers (Free)</button>
               <button class="btn" id="btn-go-museum">${UI_ICONS.museum} Open Museum</button>
             </div>
           </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div class="museum-filters">
+              ${playstyleButtons
+                .map(
+                  (b) =>
+                    `<button class="btn ${this.playstyleFilter === b.id ? 'primary' : ''}" data-filter-style="${b.id}" style="padding:4px 9px;font-size:11px;">${b.label}</button>`
+                )
+                .join('')}
+            </div>
+            <div class="museum-filters">
+              ${bandButtons
+                .map(
+                  (b) =>
+                    `<button class="btn ${this.bandFilter === b.id ? 'primary' : ''}" data-filter-band="${b.id}" style="padding:4px 8px;font-size:10.5px;">${b.label}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
           <div class="card-grid">${offersHtml}</div>
         </div>
 
@@ -153,6 +228,20 @@ export class ContractsView {
 
     this.root.querySelector('#btn-go-museum')?.addEventListener('click', () => {
       this.callbacks.onOpenMuseum();
+    });
+
+    this.root.querySelectorAll('[data-filter-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.playstyleFilter = btn.getAttribute('data-filter-style') as 'all' | ContractPlaystyle;
+        this.render();
+      });
+    });
+
+    this.root.querySelectorAll('[data-filter-band]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.bandFilter = btn.getAttribute('data-filter-band') as 'all' | ContractShellId;
+        this.render();
+      });
     });
 
     this.root.querySelectorAll('[data-accept-offer]').forEach((btn) => {
@@ -187,6 +276,7 @@ export class ContractsView {
     const isMuseum = c.source === 'museum';
     const shellId = getContractExpectedShellId(c);
     const shell = SHELL_BADGE[shellId] ?? { code: 'VLEO', cls: 'cyan' };
+    const style = PLAYSTYLE_META[getContractPlaystyle(c)];
     const pct = Math.min(100, Math.round((c.progress / Math.max(1, c.targetCount)) * 100));
     const curated = c.targetCatalogId ? getCuratedArtifactById(c.targetCatalogId) : undefined;
     const remLaunches = c.remainingLaunches ?? (isMuseum ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES);
@@ -194,12 +284,13 @@ export class ContractsView {
     return `
       <div class="card contract-card ${isMuseum ? 'museum-accent' : ''}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:5px;">
-            <span class="badge ${isMuseum ? 'amber' : 'cyan'}">${isMuseum ? '★ MUSEUM' : 'AGENCY'}</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <span class="badge ${c.isEmergencyLockdown ? 'red' : isMuseum ? 'amber' : 'cyan'}">${c.isEmergencyLockdown ? '☢ EMERGENCY' : isMuseum ? '★ MUSEUM' : 'AGENCY'}</span>
             <span class="badge ${shell.cls}">BAND: ${shell.code}</span>
+            <span class="badge ${style.cls}" title="${style.tip}">${style.label}</span>
           </div>
           <span class="mono contract-timer" title="Expires after remaining launches — never ticks down while away, zero penalty">
-            🚀 <span>${formatContractRemainingLaunches(remLaunches)}</span>
+            ${c.isEmergencyLockdown ? '🔒 Until Cleared' : `🚀 <span>${formatContractRemainingLaunches(remLaunches)}</span>`}
           </span>
         </div>
 
@@ -212,6 +303,7 @@ export class ContractsView {
           <div style="min-width:0;">
             <strong style="font-size:13px;">${c.title}</strong>
             <div class="part-desc" style="margin-top:2px;">${c.description}</div>
+            ${c.recommendedTech ? `<div class="mono muted" style="font-size:9.5px;margin-top:3px;">Suggested gear: ${c.recommendedTech}</div>` : ''}
           </div>
         </div>
 
@@ -226,7 +318,7 @@ export class ContractsView {
           <span class="mono val-green" style="font-size:11px;">+$${c.rewardCash} · +${c.rewardResearch} RP</span>
           <div style="display:flex;gap:6px;">
             <button class="btn primary" data-plan-shell="${shellId}" style="padding:4px 8px;font-size:11px;">Plan ${shell.code} →</button>
-            <button class="btn" data-abandon-contract="${c.id}" style="padding:4px 8px;font-size:11px;" title="Dismiss with zero penalty">Dismiss</button>
+            ${c.isEmergencyLockdown ? '' : `<button class="btn" data-abandon-contract="${c.id}" style="padding:4px 8px;font-size:11px;" title="Dismiss with zero penalty">Dismiss</button>`}
           </div>
         </div>
       </div>
@@ -237,18 +329,20 @@ export class ContractsView {
     const isMuseum = o.source === 'museum';
     const shellId = getContractExpectedShellId(o);
     const shell = SHELL_BADGE[shellId] ?? { code: 'VLEO', cls: 'cyan' };
+    const style = PLAYSTYLE_META[getContractPlaystyle(o)];
     const curated = o.targetCatalogId ? getCuratedArtifactById(o.targetCatalogId) : undefined;
     const launchWindow = isMuseum ? MUSEUM_CONTRACT_LAUNCHES : CONTRACT_DEFAULT_LAUNCHES;
 
     return `
       <div class="card contract-card offer ${isMuseum ? 'museum-accent' : ''}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:5px;">
-            <span class="badge ${isMuseum ? 'amber' : 'cyan'}">${isMuseum ? '★ MUSEUM OFFER' : 'AGENCY OFFER'}</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <span class="badge ${isMuseum ? 'amber' : 'cyan'}">${isMuseum ? '★ MUSEUM' : 'AGENCY'}</span>
             <span class="badge ${shell.cls}">BAND: ${shell.code}</span>
+            <span class="badge ${style.cls}" title="${style.tip}">${style.label}</span>
           </div>
           <span class="mono muted" style="font-size:10px;">
-            Window: ${launchWindow} launches
+            ${launchWindow} launches
           </span>
         </div>
 
@@ -261,18 +355,19 @@ export class ContractsView {
           <div style="min-width:0;">
             <strong style="font-size:13px;">${o.title}</strong>
             <div class="part-desc" style="margin-top:2px;">${o.description}</div>
+            ${o.recommendedTech ? `<div class="mono muted" style="font-size:9.5px;margin-top:3px;">Suggested gear: ${o.recommendedTech}</div>` : ''}
           </div>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;padding-top:4px;">
-          <span class="mono val-green" style="font-size:11.5px;">Reward: +$${o.rewardCash} · +${o.rewardResearch} RP</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;">
+          <span class="mono val-green" style="font-size:11px;">+$${o.rewardCash} · +${o.rewardResearch} RP</span>
           <button
             class="btn ${slotsFull ? '' : 'success'}"
             data-accept-offer="${o.id}"
-            ${slotsFull ? 'disabled' : ''}
+            ${slotsFull ? 'disabled title="Active contract slots full (5/5) — dismiss or finish one first"' : ''}
             style="padding:5px 10px;font-size:11px;"
           >
-            ${slotsFull ? 'Slots Full (5/5)' : `+ Accept (${launchWindow} launches)`}
+            ${slotsFull ? 'Slots Full (5/5)' : '+ Accept Contract'}
           </button>
         </div>
       </div>
