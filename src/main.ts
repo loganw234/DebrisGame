@@ -40,6 +40,7 @@ import { BuilderView } from './ui/builderView';
 import { ContractsView } from './ui/contractsView';
 import { FlightplanView } from './ui/flightplanView';
 import { FlightView } from './ui/flightView';
+import { MenuView } from './ui/menuView';
 import { renderScaleSettingsView } from './ui/metaViews';
 import { createNextMuseumContract, renderMuseumView } from './ui/museumView';
 import {
@@ -54,7 +55,7 @@ const IS_FRESH_CAPTURE =
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fresh') === '1';
 const SAVE_KEY = IS_FRESH_CAPTURE ? 'debris_game_v01_fresh_capture' : 'debris_game_v01_save';
 
-type Screen = 'builder' | 'flightplan' | 'flight' | 'tech' | 'contracts' | 'museum' | 'settings';
+type Screen = 'menu' | 'builder' | 'flightplan' | 'flight' | 'tech' | 'contracts' | 'museum' | 'settings';
 
 function createInitialContracts(nowMs = Date.now()): ActiveContract[] {
   return [
@@ -271,8 +272,9 @@ function loadState(): GameState {
 
 class DebrisGameApp {
   private state: GameState;
-  private screen: Screen = 'builder';
+  private screen: Screen = 'menu';
   private root: HTMLElement;
+  private shellEl!: HTMLElement;
   private stageEl!: HTMLElement;
   private activeView: { destroy?: () => void } | null = null;
   private autoInterval = 0;
@@ -284,12 +286,86 @@ class DebrisGameApp {
     sfx.setAudioSettings(this.state.audioVolume ?? 0.75, Boolean(this.state.audioMuted));
     preloadAllSprites();
     this.renderAppShell();
-    this.mountScreen('builder');
+    this.mountScreen('menu');
     this.startAutomationTicker();
+  }
 
-    if (!this.state.introSeen) {
-      this.playOpeningIncident();
-    }
+  private resetCampaignPreservingSettings(): void {
+    const preservedAccessibility = { ...getAccessibility(this.state) };
+    const preservedVolume = this.state.audioVolume ?? 0.75;
+    const preservedMuted = Boolean(this.state.audioMuted);
+    localStorage.removeItem(SAVE_KEY);
+    this.state = createFreshState();
+    this.state.accessibility = preservedAccessibility;
+    this.state.audioVolume = preservedVolume;
+    this.state.audioMuted = preservedMuted;
+    applyAccessibilityDocumentAttrs(this.state.accessibility);
+    sfx.setAudioSettings(preservedVolume, preservedMuted);
+    this.save();
+    this.mountScreen('builder');
+    this.playOpeningIncident();
+  }
+
+  private openMenuSettingsModal(): void {
+    const existing = this.root.querySelector('.menu-settings-backdrop');
+    if (existing) existing.remove();
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'menu-settings-backdrop';
+    backdrop.innerHTML = `
+      <div class="menu-settings-modal" role="dialog" aria-modal="true" aria-label="Settings and Accessibility">
+        <div class="menu-settings-header">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="val-cyan">${UI_ICONS.settings}</span>
+            <strong style="font-size:13px;letter-spacing:0.06em;">PRE-GAME SETTINGS &amp; ACCESSIBILITY</strong>
+          </div>
+          <button class="btn primary" id="menu-settings-close">✓ Done</button>
+        </div>
+        <div class="menu-settings-body" id="menu-settings-body"></div>
+      </div>
+    `;
+    this.root.appendChild(backdrop);
+
+    const body = backdrop.querySelector('#menu-settings-body') as HTMLElement;
+    const close = () => {
+      window.removeEventListener('keydown', onKey);
+      backdrop.remove();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKey);
+    backdrop.querySelector('#menu-settings-close')?.addEventListener('click', close);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close();
+    });
+
+    const renderBody = () => {
+      const prevScroll = body.scrollTop;
+      renderScaleSettingsView(
+        body,
+        this.state,
+        () => {
+          applyAccessibilityDocumentAttrs(getAccessibility(this.state));
+          this.save();
+          renderBody();
+        },
+        () => {
+          close();
+          this.resetCampaignPreservingSettings();
+        },
+        () => {
+          close();
+          this.playOpeningIncident();
+        },
+        () => {
+          close();
+          this.replayGuidedTutorial();
+        }
+      );
+      body.scrollTop = prevScroll;
+    };
+    renderBody();
   }
 
   private playOpeningIncident(): void {
@@ -502,9 +578,9 @@ class DebrisGameApp {
 
   private renderAppShell(): void {
     this.root.innerHTML = `
-      <div class="app-shell">
+      <div class="app-shell" id="app-shell">
         <header class="topbar">
-          <div class="brand">
+          <div class="brand clickable" id="brand-home" title="Return to Main Menu">
             <div class="brand-mark">DG</div>
             <div>
               <div class="brand-title">DebrisGame</div>
@@ -534,7 +610,11 @@ class DebrisGameApp {
       </div>
     `;
 
+    this.shellEl = this.root.querySelector('#app-shell') as HTMLElement;
     this.stageEl = this.root.querySelector('#stage') as HTMLElement;
+    this.root.querySelector('#brand-home')?.addEventListener('click', () => {
+      this.mountScreen('menu');
+    });
     this.root.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nav = btn.getAttribute('data-nav')!;
@@ -614,10 +694,29 @@ class DebrisGameApp {
     }
     this.activeView = null;
     this.screen = next;
+    this.shellEl?.classList.toggle('menu-mode', next === 'menu');
     this.stageEl.innerHTML = '';
     this.updateTopbarTelemetry();
 
-    if (next === 'builder') {
+    if (next === 'menu') {
+      this.activeView = new MenuView(this.stageEl, this.state, {
+        onContinueOrStart: () => {
+          this.mountScreen('builder');
+          if (!this.state.introSeen) {
+            this.playOpeningIncident();
+          }
+        },
+        onNewCampaign: () => {
+          this.resetCampaignPreservingSettings();
+        },
+        onOpenSettings: () => {
+          this.openMenuSettingsModal();
+        },
+        onWatchIntro: () => {
+          this.playOpeningIncident();
+        },
+      });
+    } else if (next === 'builder') {
       this.activeView = new BuilderView(this.stageEl, this.state, {
         onChange: () => {
           this.save();
@@ -699,20 +798,7 @@ class DebrisGameApp {
           this.mountScreen('settings');
         },
         () => {
-          // Preserve Accessibility & Audio preferences across campaign progress resets!
-          const preservedAccessibility = { ...getAccessibility(this.state) };
-          const preservedVolume = this.state.audioVolume ?? 0.75;
-          const preservedMuted = Boolean(this.state.audioMuted);
-          localStorage.removeItem(SAVE_KEY);
-          this.state = createFreshState();
-          this.state.accessibility = preservedAccessibility;
-          this.state.audioVolume = preservedVolume;
-          this.state.audioMuted = preservedMuted;
-          applyAccessibilityDocumentAttrs(this.state.accessibility);
-          sfx.setAudioSettings(preservedVolume, preservedMuted);
-          this.save();
-          this.mountScreen('builder');
-          this.playOpeningIncident();
+          this.resetCampaignPreservingSettings();
         },
         () => this.playOpeningIncident(),
         () => this.replayGuidedTutorial()
